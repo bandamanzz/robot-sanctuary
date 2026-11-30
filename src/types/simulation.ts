@@ -1,0 +1,213 @@
+export type SpeciesTier = 'tiny' | 'medium' | 'large' | 'phenomenon' | 'legendary';
+
+export type HabitatType = 'land' | 'water' | 'amphibious' | 'hover';
+
+export type TileKind =
+  | 'stone'
+  | 'plaza'
+  | 'dry_canal'
+  | 'moss'
+  | 'canal_water'
+  | 'basin_water'
+  | 'bridge_h'
+  | 'bridge_v'
+  | 'pillar'
+  | 'sluice_closed'
+  | 'sluice_open'
+  | 'core';
+
+export type TimePhase = 'dawn' | 'day' | 'dusk' | 'night';
+
+export type WeatherEvent =
+  | 'clear'
+  | 'rain'
+  | 'fog'
+  | 'meteor_shower'
+  | 'magnetic_storm'
+  | 'high_water'
+  | 'part_fall';
+
+export type ToolMode = 'observe' | 'sluice' | 'crystal' | 'part';
+
+export type DrawerMode = 'none' | 'encyclopedia' | 'diary' | 'stats';
+
+export type WorldObjectKind =
+  | 'energy_crystal'
+  | 'player_crystal'
+  | 'ancient_part_gear'
+  | 'ancient_part_stone'
+  | 'stone_tower'
+  | 'moss_ball'
+  | 'glow_herb'
+  | 'relic_astral'
+  | 'relic_harmonic'
+  | 'relic_primordial';
+
+export interface WorldObject {
+  id: string;
+  kind: WorldObjectKind;
+  x: number;
+  y: number;
+  energy: number;
+  stage: number; // e.g. 1..3 for stone_tower, growth for moss_ball
+  ttl: number; // remaining seconds (-1 for persistent until consumed)
+  playerPlaced?: boolean;
+  label?: string;
+}
+
+export type RobotEmote = 'none' | 'zzz' | 'greet' | 'spark' | 'heart' | 'rain_hide' | 'note' | 'curious' | 'steam';
+
+export interface RobotInstance {
+  id: string;
+  uid: string; // Display code e.g. "ANT-04"
+  speciesId: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: -1 | 1;
+  energy: number; // 0..100
+  heat: number; // 0..100
+  ageDays: number;
+  maxAgeDays: number;
+  statusText: string;
+  animFrame: number; // 0..3
+  animTimer: number;
+  hopZ: number; // vertical pixel offset above shadow
+  emote: RobotEmote;
+  emoteTimer: number;
+  carrierId: string | null; // non-null if riding a g01_ark_carrier
+  deckSlot: number;
+  targetX: number | null;
+  targetY: number | null;
+  targetObjId: string | null;
+  targetBotId: string | null;
+  actionTimer: number;
+  sleepTimer: number;
+  greetCooldown: number;
+  stayRemaining?: number; // used by phenomenon/legendary visitors
+  memory: Record<string, number | string | boolean>;
+}
+
+export interface SluiceGate {
+  id: string;
+  name: string;
+  tx: number;
+  ty: number;
+  isOpen: boolean;
+  zoneId: number; // 1, 2, or 3
+}
+
+export interface FloatingEffect {
+  x: number;
+  y: number;
+  kind: 'ripple' | 'pulse_gold' | 'pulse_cyan' | 'spark' | 'note' | 'steam' | 'star_ring';
+  age: number;
+  maxAge: number;
+  radius: number;
+  color: string;
+}
+
+export interface DiaryEntry {
+  id: string;
+  day: number;
+  phaseLabel: string;
+  text: string;
+  isLegendary?: boolean;
+  speciesId?: string;
+}
+
+export interface PopulationSnapshot {
+  day: number;
+  tiny: number;
+  medium: number;
+  large: number;
+  special: number;
+  waterPct: number;
+}
+
+export interface DiscoveryRecord {
+  discoveredDay: number;
+  seenCount: number;
+}
+
+export interface SimulationContext {
+  readonly dt: number;
+  readonly day: number;
+  readonly dayProgress: number; // 0..1 within current day
+  readonly timePhase: TimePhase;
+  readonly weather: WeatherEvent;
+  readonly waterRatio: number;
+  readonly mossRatio: number;
+  readonly worldWidth: number;
+  readonly worldHeight: number;
+  readonly robots: RobotInstance[];
+  readonly objects: WorldObject[];
+  isWalkableFor: (x: number, y: number, habitat: HabitatType) => boolean;
+  getTileAtPixel: (x: number, y: number) => TileKind;
+  setMossAtPixel: (x: number, y: number) => boolean;
+  trimMossAtPixel: (x: number, y: number) => boolean;
+  findNearestTile: (
+    x: number,
+    y: number,
+    predicate: (tile: TileKind) => boolean,
+    maxRadiusTiles?: number
+  ) => { x: number; y: number } | null;
+  findNearestObject: (
+    x: number,
+    y: number,
+    predicate: (obj: WorldObject) => boolean,
+    maxDist?: number
+  ) => WorldObject | null;
+  findNearestRobot: (
+    selfId: string,
+    x: number,
+    y: number,
+    predicate: (bot: RobotInstance) => boolean,
+    maxDist?: number
+  ) => RobotInstance | null;
+  spawnObject: (partial: Omit<WorldObject, 'id'>) => WorldObject | null;
+  removeObject: (id: string) => void;
+  spawnRobot: (speciesId: string, x: number, y: number, reason?: string) => RobotInstance | null;
+  emitEffect: (fx: Omit<FloatingEffect, 'age'>) => void;
+  logDiary: (text: string, options?: { isLegendary?: boolean; speciesId?: string; dedupeKey?: string }) => void;
+  playGreetingSound: () => void;
+  rng: () => number;
+}
+
+export interface SpeciesDefinition {
+  id: string;
+  codePrefix: string;
+  dexNumber: number; // 1..40
+  name: string;
+  subtitle: string;
+  tier: SpeciesTier;
+  habitat: HabitatType;
+  frameWidth: number;
+  frameHeight: number;
+  shadowRx: number;
+  shadowRy: number;
+  baseSpeed: number;
+  maxAgeDays: [number, number];
+  nightGlowColor: string; // subtle eye/core glow at night so figure never blurs into ground
+  preferredWeather?: WeatherEvent[];
+  description: string;
+  undiscoveredHint: string;
+  updateBehavior: (bot: RobotInstance, ctx: SimulationContext) => void;
+  onDepart?: (bot: RobotInstance, ctx: SimulationContext) => void;
+}
+
+export interface SavedSanctuaryState {
+  version: number;
+  day: number;
+  dayProgress: number;
+  weather: WeatherEvent;
+  weatherTimer: number;
+  sluiceStates: Record<string, boolean>;
+  mossCoords: Array<[number, number]>;
+  robots: RobotInstance[];
+  objects: WorldObject[];
+  discovered: Record<string, DiscoveryRecord>;
+  diary: DiaryEntry[];
+  history: PopulationSnapshot[];
+}

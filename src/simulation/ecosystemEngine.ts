@@ -1,0 +1,922 @@
+import { AmbientAudioEngine } from '../audio/ambientAudio';
+import { SPECIES_LIST, SPECIES_MAP } from '../robots/registry';
+import type {
+  DiscoveryRecord,
+  FloatingEffect,
+  HabitatType,
+  PopulationSnapshot,
+  RobotInstance,
+  SavedSanctuaryState,
+  SimulationContext,
+  SpeciesDefinition,
+  TimePhase,
+  WeatherEvent,
+  WorldObject,
+} from '../types/simulation';
+import { SanctuaryMap, TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
+import { DAY_DURATION_SEC, getTimePhase, rollNextWeather, WEATHER_LABELS } from '../world/weatherAndTime';
+import { ObservationDiary } from './diary';
+import { clearSanctuaryState, loadSanctuaryState, saveSanctuaryState } from './persistence';
+
+export class EcosystemEngine {
+  public readonly map = new SanctuaryMap();
+  public readonly diary = new ObservationDiary();
+  public readonly audio = new AmbientAudioEngine();
+
+  public day = 1;
+  public dayProgress = 0.22; // Start in crisp morning light
+  public timePhase: TimePhase = 'day';
+  public weather: WeatherEvent = 'clear';
+  public weatherTimer = 34;
+
+  public speedMultiplier: 0 | 1 | 2 | 5 = 1;
+  public trackedRobotId: string | null = null;
+
+  public robots: RobotInstance[] = [];
+  public objects: WorldObject[] = [];
+  public effects: FloatingEffect[] = [];
+  public discovered: Record<string, DiscoveryRecord> = {};
+  public history: PopulationSnapshot[] = [];
+
+  private uidCounters: Record<string, number> = {};
+  private objSeq = 1;
+  private botSeq = 1;
+  private ecologyCheckTimer = 2.0;
+  private legendaryCheckTimer = 3.0;
+  private autoSaveTimer = 6.0;
+  private snapshotLastDay = 0;
+
+  public onDiaryUpdated?: () => void;
+  public onDiscoveryUpdated?: (species: SpeciesDefinition) => void;
+
+  constructor() {
+    const saved = loadSanctuaryState();
+    if (saved) {
+      this.restoreFromSave(saved);
+    } else {
+      this.seedFreshSanctuary();
+    }
+  }
+
+  private rng = (): number => Math.random();
+
+  public seedFreshSanctuary(): void {
+    this.day = 1;
+    this.dayProgress = 0.22;
+    this.timePhase = getTimePhase(this.dayProgress);
+    this.weather = 'clear';
+    this.weatherTimer = 32;
+    this.robots = [];
+    this.objects = [];
+    this.effects = [];
+    this.discovered = {};
+    this.history = [];
+    this.uidCounters = {};
+    this.trackedRobotId = null;
+
+    // Reset map sluice gates (North & West open, East closed so player can experiment)
+    this.map.sluiceGates[0].isOpen = true;
+    this.map.sluiceGates[1].isOpen = true;
+    this.map.sluiceGates[2].isOpen = false;
+    this.map.setHighWaterOverride(false);
+    this.map.recomputeMetrics();
+
+    // Seed natural crystals & ancient parts
+    const crystalSpots: Array<[number, number]> = [
+      [390, 240],
+      [570, 355],
+      [280, 120],
+      [680, 130],
+      [250, 480],
+    ];
+    for (const [cx, cy] of crystalSpots) {
+      this.spawnObjectInternal({
+        kind: 'energy_crystal',
+        x: cx,
+        y: cy,
+        energy: 95,
+        stage: 2,
+        ttl: -1,
+      });
+    }
+
+    const partSpots: Array<[number, number, 'ancient_part_gear' | 'ancient_part_stone']> = [
+      [430, 350, 'ancient_part_stone'],
+      [535, 250, 'ancient_part_gear'],
+      [345, 295, 'ancient_part_stone'],
+    ];
+    for (const [px, py, kind] of partSpots) {
+      this.spawnObjectInternal({
+        kind:
+          kind,
+        x: px,
+        y: py,
+        energy: 30,
+        stage: 1,
+        ttl: 240,
+      });
+    }
+
+    // Seed vibrant balanced initial population from currently registered foundational species
+    const tinySpecies = SPECIES_LIST.filter((s) => s.tier === 'tiny');
+    const mediumSpecies = SPECIES_LIST.filter((s) => s.tier === 'medium');
+    const largeSpecies = SPECIES_LIST.filter((s) => s.tier === 'large');
+
+    // ~16 tiny bots across registered tiny species
+    for (let i = 0; i < 16; i++) {
+      const sp = tinySpecies[i % tinySpecies.length];
+      if (sp) this.spawnRobotNearHabitat(sp);
+    }
+
+    // ~10 medium bots across registered medium species
+    for (let i = 0; i < 10; i++) {
+      const sp = mediumSpecies[i % mediumSpecies.length];
+      if (sp) this.spawnRobotNearHabitat(sp);
+    }
+
+    // 1 initial flagship large bot so scale contrast (tiny vs medium vs large) is immediately visible!
+    if (largeSpecies.length > 0) {
+      this.spawnRobotAt(largeSpecies[0].id, 480, 232);
+    }
+
+    this.diary.entries = [];
+    this.diary.record(
+      1,
+      this.timePhase,
+      '遺跡の中庭で観察記録を開始した。静かな石畳と水路のあいだを、色鮮やかな自律機たちが思い思いに歩き回っている。'
+    );
+    this.recordPopulationSnapshot();
+  }
+
+  public resetSanctuary(): void {
+    clearSanctuaryState();
+    const FreshMap = new SanctuaryMap();
+    this.map.restoreState(
+      { north_gate: true, west_gate: true, east_gate: false },
+      FreshMap.serializeMoss()
+    );
+    this.seedFreshSanctuary();
+    this.onDiaryUpdated?.();
+  }
+
+  private restoreFromSave(saved: SavedSanctuaryState): void {
+    this.day = saved.day || 1;
+    this.dayProgress = saved.dayProgress ?? 0.22;
+    this.timePhase = getTimePhase(this.dayProgress);
+    this.weather = saved.weather || 'clear';
+    this.weatherTimer = saved.weatherTimer || 25;
+    this.map.restoreState(saved.sluiceStates || {}, saved.mossCoords || []);
+    this.map.setHighWaterOverride(this.weather === 'high_water');
+
+    // Only restore robots whose species exists in registry
+    this.robots = (saved.robots || []).filter((r) => SPECIES_MAP.has(r.speciesId));
+    this.objects = saved.objects || [];
+    this.discovered = saved.discovered || {};
+    this.diary.restore(saved.diary || []);
+    this.history = saved.history || [];
+    this.snapshotLastDay = this.day;
+
+    // Ensure newly added species in later phases also get introduced naturally if upgrading save!
+    if (this.robots.length < 12) {
+      this.replenishFoundationalPopulation();
+    }
+  }
+
+  public saveNow(): void {
+    const sluiceStates: Record<string, boolean> = {};
+    for (const g of this.map.sluiceGates) {
+      sluiceStates[g.id] = g.isOpen;
+    }
+    const payload: SavedSanctuaryState = {
+      version: 1,
+      day: this.day,
+      dayProgress: this.dayProgress,
+      weather: this.weather,
+      weatherTimer: this.weatherTimer,
+      sluiceStates,
+      mossCoords: this.map.serializeMoss(),
+      robots: this.robots,
+      objects: this.objects,
+      discovered: this.discovered,
+      diary: this.diary.entries,
+      history: this.history,
+    };
+    saveSanctuaryState(payload);
+  }
+
+  private registerDiscovery(sp: SpeciesDefinition): void {
+    const existing = this.discovered[sp.id];
+    if (!existing) {
+      this.discovered[sp.id] = { discoveredDay: this.day, seenCount: 1 };
+      this.onDiscoveryUpdated?.(sp);
+    } else {
+      existing.seenCount += 1;
+    }
+  }
+
+  private findSpawnPointForHabitat(habitat: HabitatType): { x: number; y: number } {
+    for (let i = 0; i < 45; i++) {
+      const x = 48 + this.rng() * (WORLD_WIDTH - 96);
+      const y = 48 + this.rng() * (WORLD_HEIGHT - 96);
+      if (this.map.isWalkableFor(x, y, habitat)) {
+        return { x, y };
+      }
+    }
+    // Fallback to eternal spring for water or central plaza for land
+    return habitat === 'water' ? { x: 480, y: 72 } : { x: 480, y: 304 };
+  }
+
+  public spawnRobotNearHabitat(sp: SpeciesDefinition): RobotInstance | null {
+    const pt = this.findSpawnPointForHabitat(sp.habitat);
+    return this.spawnRobotAt(sp.id, pt.x, pt.y);
+  }
+
+  public spawnRobotAt(speciesId: string, x: number, y: number): RobotInstance | null {
+    const sp = SPECIES_MAP.get(speciesId);
+    if (!sp) return null;
+
+    const count = (this.uidCounters[sp.codePrefix] || 0) + 1;
+    this.uidCounters[sp.codePrefix] = count;
+    const uid = `${sp.codePrefix}-${String(count % 100).padStart(2, '0')}`;
+
+    const [minAge, maxAge] = sp.maxAgeDays;
+    const maxAgeDays = minAge + this.rng() * (maxAge - minAge);
+
+    const bot: RobotInstance = {
+      id: `bot_${Date.now()}_${this.botSeq++}`,
+      uid,
+      speciesId: sp.id,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      facing: this.rng() < 0.5 ? 1 : -1,
+      energy: 78 + this.rng() * 22,
+      heat: 12 + this.rng() * 14,
+      ageDays: 0,
+      maxAgeDays,
+      statusText: '箱庭の空気を確かめ中',
+      animFrame: 0,
+      animTimer: this.rng() * 5,
+      hopZ: 0,
+      emote: 'none',
+      emoteTimer: 0,
+      carrierId: null,
+      deckSlot: 0,
+      targetX: null,
+      targetY: null,
+      targetObjId: null,
+      targetBotId: null,
+      actionTimer: 1 + this.rng() * 4,
+      sleepTimer: 0,
+      greetCooldown: 2 + this.rng() * 4,
+      stayRemaining:
+        sp.tier === 'legendary' ? 42 : sp.tier === 'phenomenon' ? 32 : undefined,
+      memory: {},
+    };
+
+    this.robots.push(bot);
+    this.registerDiscovery(sp);
+    return bot;
+  }
+
+  private spawnObjectInternal(partial: Omit<WorldObject, 'id'>): WorldObject | null {
+    const isRelic = partial.kind.startsWith('relic_');
+    if (isRelic) {
+      const existingRelic = this.objects.find((o) => o.kind === partial.kind);
+      if (existingRelic) {
+        existingRelic.x = partial.x;
+        existingRelic.y = partial.y;
+        existingRelic.energy = partial.energy;
+        return existingRelic;
+      }
+    }
+    if (this.objects.length >= 65) {
+      if (!isRelic) return null;
+      const evictIdx = this.objects.findIndex((o) => !o.kind.startsWith('relic_'));
+      if (evictIdx >= 0) this.objects.splice(evictIdx, 1);
+    }
+    const obj: WorldObject = {
+      ...partial,
+      id: `obj_${Date.now()}_${this.objSeq++}`,
+    };
+    this.objects.push(obj);
+    return obj;
+  }
+
+  // Player Interventions
+  public playerToggleSluiceAt(worldX: number, worldY: number): boolean {
+    const gate = this.map.findSluiceNearPixel(worldX, worldY, 34);
+    if (!gate) return false;
+    this.map.toggleSluiceGate(gate.id);
+    this.audio.playInterventionTone('sluice');
+    const waterPct = Math.round(this.map.waterRatio * 100);
+    const stateStr = gate.isOpen ? '開放' : '閉鎖';
+    this.logDiaryInternal(
+      `${gate.name}を${stateStr}した。水路の水位が変化し、箱庭の水面積は現在およそ${waterPct}%になっている。`,
+      { dedupeKey: `sluice_${gate.id}_${stateStr}`, cooldownSec: 2 }
+    );
+    return true;
+  }
+
+  public playerDropCrystal(worldX: number, worldY: number): boolean {
+    if (!this.map.isWalkableFor(worldX, worldY, 'amphibious')) return false;
+    this.spawnObjectInternal({
+      kind: 'player_crystal',
+      x: worldX,
+      y: worldY,
+      energy: 140,
+      stage: 3,
+      ttl: 150,
+      playerPlaced: true,
+    });
+    this.effects.push({
+      x: worldX,
+      y: worldY,
+      kind: 'pulse_gold',
+      age: 0,
+      maxAge: 1.0,
+      radius: 38,
+      color: 'rgba(255, 214, 92, 0.75)',
+    });
+    this.audio.playInterventionTone('crystal');
+    this.logDiaryInternal(
+      '箱庭に温かな光のエネルギー結晶をそっと落とした。周囲のロボットたちが興味深そうに顔を向けている。',
+      { dedupeKey: 'drop_crystal', cooldownSec: 5 }
+    );
+    return true;
+  }
+
+  public playerPlaceAncientPart(worldX: number, worldY: number): boolean {
+    if (!this.map.isWalkableFor(worldX, worldY, 'land')) return false;
+    const kind = this.rng() < 0.5 ? 'ancient_part_gear' : 'ancient_part_stone';
+    this.spawnObjectInternal({
+      kind,
+      x: worldX,
+      y: worldY,
+      energy: 40,
+      stage: 1,
+      ttl: 240,
+      playerPlaced: true,
+    });
+    this.effects.push({
+      x: worldX,
+      y: worldY,
+      kind: 'spark',
+      age: 0,
+      maxAge: 0.65,
+      radius: 16,
+      color: 'rgba(235, 200, 130, 0.7)',
+    });
+    this.audio.playInterventionTone('part');
+    this.logDiaryInternal(
+      kind === 'ancient_part_gear'
+        ? '石畳の上に古びた真鍮の歯車パーツを置いた。整備機や建築機が見つけたら喜びそうだ。'
+        : '石畳の上に整えられた古代の石材を置いた。石塔づくりの良い足がかりになるだろう。',
+      { dedupeKey: 'place_part', cooldownSec: 5 }
+    );
+    return true;
+  }
+
+  public findRobotAtPixel(worldX: number, worldY: number): RobotInstance | null {
+    let best: RobotInstance | null = null;
+    let bestDist = 26;
+    for (const bot of this.robots) {
+      const sp = SPECIES_MAP.get(bot.speciesId);
+      const hitR = sp ? Math.max(14, sp.frameWidth * 0.52) : 16;
+      const d = Math.hypot(bot.x - worldX, bot.y - bot.hopZ - worldY);
+      if (d <= hitR && d < bestDist) {
+        best = bot;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  private logDiaryInternal(
+    text: string,
+    options?: { isLegendary?: boolean; speciesId?: string; dedupeKey?: string; cooldownSec?: number }
+  ): void {
+    const entry = this.diary.record(this.day, this.timePhase, text, options);
+    if (entry) {
+      this.onDiaryUpdated?.();
+    }
+  }
+
+  public step(realDt: number): void {
+    const clampedRealDt = Math.min(realDt, 0.08);
+    this.audio.updateAmbience(this.weather, this.map.waterRatio, this.speedMultiplier === 0);
+    if (this.speedMultiplier === 0) return;
+
+    // Sub-step when running at 2x or 5x so movement & collision never tunnel across walls/canals
+    const totalSimDt = clampedRealDt * this.speedMultiplier;
+    const steps = this.speedMultiplier >= 5 ? 3 : this.speedMultiplier >= 2 ? 2 : 1;
+    const subDt = totalSimDt / steps;
+
+    for (let s = 0; s < steps; s++) {
+      this.stepSub(subDt);
+    }
+
+    this.autoSaveTimer -= clampedRealDt;
+    if (this.autoSaveTimer <= 0) {
+      this.autoSaveTimer = 8.0;
+      this.saveNow();
+    }
+  }
+
+  private stepSub(dt: number): void {
+    this.diary.tickCooldowns(dt);
+
+    // 1. Advance Day & Time-of-Day clock
+    this.dayProgress += dt / DAY_DURATION_SEC;
+    if (this.dayProgress >= 1.0) {
+      this.dayProgress -= 1.0;
+      this.day += 1;
+      this.recordPopulationSnapshot();
+    }
+    this.timePhase = getTimePhase(this.dayProgress);
+
+    // 2. Advance Weather & Phenomenon lifecycle
+    this.weatherTimer -= dt;
+    if (this.weatherTimer <= 0) {
+      if (this.weather !== 'clear') {
+        this.weather = 'clear';
+        this.weatherTimer = 26 + this.rng() * 18;
+        this.map.setHighWaterOverride(false);
+      } else {
+        const next = rollNextWeather(this.timePhase, this.rng);
+        this.weather = next.weather;
+        this.weatherTimer = next.durationSec;
+        this.map.setHighWaterOverride(this.weather === 'high_water');
+        this.logDiaryInternal(next.diaryNote, { dedupeKey: `weather_${this.weather}`, cooldownSec: 25 });
+
+        if (this.weather === 'rain' && this.map.mossRatio < 0.30) {
+          this.map.growRandomMoss(this.rng, 2);
+        }
+        if (this.weather === 'part_fall') {
+          for (let i = 0; i < 3; i++) {
+            const pt = this.findSpawnPointForHabitat('land');
+            this.spawnObjectInternal({
+              kind: i % 2 === 0 ? 'ancient_part_gear' : 'ancient_part_stone',
+              x: pt.x,
+              y: pt.y,
+              energy: 35,
+              stage: 1,
+              ttl: 200,
+            });
+          }
+        }
+      }
+    }
+
+    // 3. Build shared SimulationContext
+    const ctx: SimulationContext = {
+      dt,
+      day: this.day,
+      dayProgress: this.dayProgress,
+      timePhase: this.timePhase,
+      weather: this.weather,
+      waterRatio: this.map.waterRatio,
+      mossRatio: this.map.mossRatio,
+      worldWidth: WORLD_WIDTH,
+      worldHeight: WORLD_HEIGHT,
+      robots: this.robots,
+      objects: this.objects,
+      isWalkableFor: (x, y, hab) => this.map.isWalkableFor(x, y, hab),
+      getTileAtPixel: (x, y) => this.map.getTileAtPixel(x, y),
+      setMossAtPixel: (x, y) => this.map.setMossAtPixel(x, y),
+      trimMossAtPixel: (x, y) => this.map.trimMossAtPixel(x, y),
+      findNearestTile: (x, y, pred, maxR) => this.map.findNearestTile(x, y, pred, maxR),
+      findNearestObject: (x, y, pred, maxDist = 240) => {
+        let best: WorldObject | null = null;
+        let bestD = maxDist;
+        for (const o of this.objects) {
+          if (!pred(o)) continue;
+          const d = Math.hypot(o.x - x, o.y - y);
+          if (d < bestD) {
+            best = o;
+            bestD = d;
+          }
+        }
+        return best;
+      },
+      findNearestRobot: (selfId, x, y, pred, maxDist = 200) => {
+        let best: RobotInstance | null = null;
+        let bestD = maxDist;
+        for (const r of this.robots) {
+          if (r.id === selfId || !pred(r)) continue;
+          const d = Math.hypot(r.x - x, r.y - y);
+          if (d < bestD) {
+            best = r;
+            bestD = d;
+          }
+        }
+        return best;
+      },
+      spawnObject: (partial) => this.spawnObjectInternal(partial),
+      removeObject: (id) => {
+        const idx = this.objects.findIndex((o) => o.id === id);
+        if (idx >= 0) this.objects.splice(idx, 1);
+      },
+      spawnRobot: (speciesId, x, y) => this.spawnRobotAt(speciesId, x, y),
+      emitEffect: (fx) => {
+        if (this.effects.length < 90) {
+          this.effects.push({ ...fx, age: 0 });
+        }
+      },
+      logDiary: (text, opts) => this.logDiaryInternal(text, opts),
+      playGreetingSound: () => this.audio.playGreetingBeep(),
+      rng: this.rng,
+    };
+
+    // 4. Update all robots
+    const toRemoveIds = new Set<string>();
+
+    for (const bot of this.robots) {
+      const sp = SPECIES_MAP.get(bot.speciesId);
+      if (!sp) {
+        toRemoveIds.add(bot.id);
+        continue;
+      }
+
+      bot.ageDays += dt / DAY_DURATION_SEC;
+      if (bot.emoteTimer > 0) {
+        bot.emoteTimer -= dt;
+        if (bot.emoteTimer <= 0) bot.emote = 'none';
+      }
+      if (bot.greetCooldown > 0) {
+        bot.greetCooldown -= dt;
+      }
+      if (typeof bot.memory.rideCooldown === 'number' && bot.memory.rideCooldown > 0) {
+        bot.memory.rideCooldown -= dt;
+      }
+
+      // Magnetic storm synchronous antenna blink
+      if (this.weather === 'magnetic_storm' && Math.floor(this.dayProgress * 240) % 5 === 0) {
+        bot.emote = 'spark';
+        bot.emoteTimer = 0.25;
+      }
+
+      // Phenomenon & Legendary stay timer
+      if (bot.stayRemaining !== undefined) {
+        bot.stayRemaining -= dt;
+        if (bot.stayRemaining <= 0) {
+          sp.onDepart?.(bot, ctx);
+          toRemoveIds.add(bot.id);
+          continue;
+        }
+      }
+
+      // Baseline metabolism (energy drain + gentle solar/aura trickle + heat)
+      const drainRate = sp.tier === 'tiny' ? 0.65 : sp.tier === 'medium' ? 0.55 : sp.tier === 'large' ? 0.28 : 0.1;
+      const solarBonus = this.timePhase === 'day' ? 0.36 : this.timePhase === 'dawn' ? 0.2 : 0;
+      bot.energy = Math.max(0, Math.min(100, bot.energy - (drainRate - solarBonus) * dt));
+
+      const coolFactor = this.weather === 'rain' ? -2.8 : this.timePhase === 'night' ? -0.8 : 0.55;
+      bot.heat = Math.max(4, Math.min(100, bot.heat + coolFactor * dt));
+
+      // Ambient Glow Herb & Relic Crystal aura nourishment
+      for (const o of this.objects) {
+        if (
+          o.kind === 'glow_herb' ||
+          o.kind === 'relic_astral' ||
+          o.kind === 'relic_harmonic' ||
+          o.kind === 'relic_primordial' ||
+          o.kind === 'player_crystal'
+        ) {
+          const d = Math.hypot(o.x - bot.x, o.y - bot.y);
+          if (d < 52) {
+            bot.energy = Math.min(100, bot.energy + dt * (o.kind === 'glow_herb' ? 2.2 : 5.5));
+          }
+        }
+      }
+
+      // Cute passing antenna greeting between two calm robots
+      if (bot.greetCooldown <= 0 && bot.sleepTimer <= 0 && bot.carrierId === null && this.rng() < dt * 0.45) {
+        const neighbor = ctx.findNearestRobot(
+          bot.id,
+          bot.x,
+          bot.y,
+          (other) => other.greetCooldown <= 0 && other.sleepTimer <= 0 && other.carrierId === null,
+          20
+        );
+        if (neighbor) {
+          bot.greetCooldown = 14 + this.rng() * 10;
+          neighbor.greetCooldown = 14 + this.rng() * 10;
+          bot.emote = 'greet';
+          bot.emoteTimer = 1.0;
+          neighbor.emote = 'greet';
+          neighbor.emoteTimer = 1.0;
+          this.audio.playGreetingBeep();
+        }
+      }
+
+      // Execute species-specific AI behavior
+      sp.updateBehavior(bot, ctx);
+
+      // Keep coordinates safely clamped within world bounds
+      bot.x = Math.max(14, Math.min(WORLD_WIDTH - 14, bot.x));
+      bot.y = Math.max(14, Math.min(WORLD_HEIGHT - 14, bot.y));
+
+      // End-of-lifespan dormancy & part recycling (foundational & large tiers)
+      if ((bot.ageDays >= bot.maxAgeDays || bot.energy <= 0.1) && bot.stayRemaining === undefined) {
+        sp.onDepart?.(bot, ctx);
+        if (this.map.isWalkableFor(bot.x, bot.y, 'land')) {
+          this.spawnObjectInternal({
+            kind: this.rng() < 0.5 ? 'ancient_part_gear' : 'ancient_part_stone',
+            x: bot.x,
+            y: bot.y,
+            energy: 35,
+            stage: 1,
+            ttl: 200,
+          });
+        }
+        if (sp.tier === 'large' || this.rng() < 0.28) {
+          this.logDiaryInternal(
+            `長い稼働を終えた${sp.name}（${bot.uid}）が静かに休眠へ入り、次世代のための古代パーツへと還った。`,
+            { dedupeKey: 'bot_recycle', cooldownSec: 28 }
+          );
+        }
+        toRemoveIds.add(bot.id);
+      }
+    }
+
+    if (toRemoveIds.size > 0) {
+      this.robots = this.robots.filter((r) => !toRemoveIds.has(r.id));
+      if (this.trackedRobotId && toRemoveIds.has(this.trackedRobotId)) {
+        this.trackedRobotId = null;
+      }
+    }
+
+    // 5. Update World Objects (TTL & crystal depletion)
+    for (let i = this.objects.length - 1; i >= 0; i--) {
+      const o = this.objects[i];
+      if (o.ttl > 0) {
+        o.ttl -= dt;
+        if (o.ttl <= 0) {
+          this.objects.splice(i, 1);
+          continue;
+        }
+      }
+      if ((o.kind === 'energy_crystal' || o.kind === 'player_crystal') && o.energy <= 0) {
+        this.objects.splice(i, 1);
+      }
+    }
+
+    // 6. Update Visual Effects
+    for (let i = this.effects.length - 1; i >= 0; i--) {
+      const fx = this.effects[i];
+      fx.age += dt;
+      if (fx.age >= fx.maxAge) {
+        this.effects.splice(i, 1);
+      }
+    }
+
+    // 7. Ecological Equilibrium, Reproduction & Ancient Core Safety Valve
+    this.ecologyCheckTimer -= dt;
+    if (this.ecologyCheckTimer <= 0) {
+      this.ecologyCheckTimer = 2.8;
+      this.maintainEcosystemEquilibrium(ctx);
+    }
+
+    // 8. Phenomenon & True Legendary Spawning Checks
+    this.legendaryCheckTimer -= dt;
+    if (this.legendaryCheckTimer <= 0) {
+      this.legendaryCheckTimer = 3.2;
+      this.checkPhenomenonAndLegendaryVisitors();
+    }
+  }
+
+  private replenishFoundationalPopulation(): void {
+    const tinySpecies = SPECIES_LIST.filter((s) => s.tier === 'tiny');
+    const mediumSpecies = SPECIES_LIST.filter((s) => s.tier === 'medium');
+    for (let i = 0; i < 6; i++) {
+      const sp = tinySpecies[Math.floor(this.rng() * tinySpecies.length)];
+      if (sp) this.spawnRobotNearHabitat(sp);
+    }
+    for (let i = 0; i < 4; i++) {
+      const sp = mediumSpecies[Math.floor(this.rng() * mediumSpecies.length)];
+      if (sp) this.spawnRobotNearHabitat(sp);
+    }
+  }
+
+  private pickWeightedSpecies(candidates: SpeciesDefinition[]): SpeciesDefinition | null {
+    if (candidates.length === 0) return null;
+    const water = this.map.waterRatio;
+    const moss = this.map.mossRatio;
+    const weights = candidates.map((sp) => {
+      let w = 1.0;
+      if (sp.habitat === 'water') {
+        w *= water >= 0.30 ? 2.6 : water <= 0.14 ? 0.35 : 1.15;
+      } else if (sp.habitat === 'land') {
+        w *= water <= 0.18 ? 1.65 : 1.0;
+      }
+      if (sp.id.includes('moss') || sp.id.includes('firefly') || sp.id.includes('spore') || sp.id.includes('trimmer')) {
+        w *= moss >= 0.14 ? 1.55 : 0.85;
+      }
+      // Gently favor species that currently have fewer active individuals so diversity flourishes!
+      const activeCount = this.robots.filter((r) => r.speciesId === sp.id).length;
+      if (activeCount === 0) w *= 2.4;
+      else if (activeCount >= 4) w *= 0.4;
+      return w;
+    });
+
+    const sum = weights.reduce((a, b) => a + b, 0);
+    let roll = this.rng() * sum;
+    for (let i = 0; i < candidates.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) return candidates[i];
+    }
+    return candidates[candidates.length - 1];
+  }
+
+  private maintainEcosystemEquilibrium(_ctx: SimulationContext): void {
+    let tinyCount = 0;
+    let mediumCount = 0;
+    let largeCount = 0;
+    for (const r of this.robots) {
+      const sp = SPECIES_MAP.get(r.speciesId);
+      if (!sp) continue;
+      if (sp.tier === 'tiny') tinyCount++;
+      else if (sp.tier === 'medium') mediumCount++;
+      else if (sp.tier === 'large') largeCount++;
+    }
+
+    // Safety valve: replenish natural energy crystals around Ancient Core if scarce
+    const crystalCount = this.objects.filter(
+      (o) => o.kind === 'energy_crystal' || o.kind === 'player_crystal'
+    ).length;
+    if (crystalCount < 4) {
+      const pt = this.findSpawnPointForHabitat('land');
+      this.spawnObjectInternal({
+        kind: 'energy_crystal',
+        x: pt.x,
+        y: pt.y,
+        energy: 90,
+        stage: 2,
+        ttl: -1,
+      });
+    }
+
+    // Safety valve: Ancient Core emergency spore release if foundational bots dip too low (< 14)
+    if (tinyCount + mediumCount < 14) {
+      this.replenishFoundationalPopulation();
+      this.effects.push({
+        x: 480,
+        y: 304,
+        kind: 'pulse_cyan',
+        age: 0,
+        maxAge: 1.2,
+        radius: 46,
+        color: 'rgba(150, 226, 240, 0.7)',
+      });
+      this.logDiaryInternal(
+        '中央の古代コアが淡く脈動し、静かになりかけた箱庭へ新たな基礎ロボットの幼体たちを送り出した。',
+        { dedupeKey: 'core_safety_valve', cooldownSec: 30 }
+      );
+      return;
+    }
+
+    const playerBoost = this.objects.some((o) => o.kind === 'player_crystal') ? 1.8 : 1.0;
+
+    // Natural reproduction up to comfortable equilibrium (~24 tiny, ~15 medium, ~4 large)
+    if (tinyCount < 24 && this.rng() < 0.42 * playerBoost) {
+      const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'tiny'));
+      if (sp) this.spawnRobotNearHabitat(sp);
+    }
+
+    if (mediumCount < 15 && this.rng() < 0.32 * playerBoost) {
+      const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'medium'));
+      if (sp) this.spawnRobotNearHabitat(sp);
+    }
+
+    // Large Sovereigns emerge naturally when foundational ecosystem is healthy (tiny+medium >= 20)
+    const targetLargeMax = crystalCount >= 5 && tinyCount + mediumCount >= 24 ? 4 : 3;
+    if (largeCount < targetLargeMax && tinyCount + mediumCount >= 18 && this.rng() < 0.22 * playerBoost) {
+      const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'large'));
+      if (sp) {
+        const spawned = this.spawnRobotNearHabitat(sp);
+        if (spawned) {
+          this.logDiaryInternal(
+            `生態系が豊かに安定した気配に導かれ、大型の『${sp.name}』がゆったりと姿を現した。`,
+            { dedupeKey: `spawn_large_${sp.id}`, cooldownSec: 45 }
+          );
+        }
+      }
+    }
+  }
+
+  private checkPhenomenonAndLegendaryVisitors(): void {
+    // 1. Phenomenon Visitors (linked to active weather OR pre-dawn)
+    const phenomCandidates = SPECIES_LIST.filter((sp) => {
+      if (sp.tier !== 'phenomenon') return false;
+      const alreadyHere = this.robots.some((r) => r.speciesId === sp.id);
+      if (alreadyHere) return false;
+      if (sp.id === 'p04_dawn_dewcatcher') {
+        return this.timePhase === 'dawn';
+      }
+      return Boolean(sp.preferredWeather && sp.preferredWeather.includes(this.weather));
+    });
+
+    for (const sp of phenomCandidates) {
+      if (this.rng() < 0.55) {
+        const bot = this.spawnRobotNearHabitat(sp);
+        if (bot) {
+          const reason = sp.id === 'p04_dawn_dewcatcher' ? '朝明けの薄明かり' : WEATHER_LABELS[this.weather];
+          this.logDiaryInternal(
+            `${reason}に誘われるように、珍しい『${sp.name}』が箱庭へふわりと姿を現した。`,
+            { dedupeKey: `phenom_${sp.id}`, cooldownSec: 40 }
+          );
+        }
+      }
+    }
+
+    // 2. True Legendary Species (Compound player environment + phenomenon + probability)
+    // Legendary #1: l01_astral_observer -> Max Water (all 3 sluice gates open / waterRatio >= 0.35) + Meteor Shower Night
+    if (
+      SPECIES_MAP.has('l01_astral_observer') &&
+      !this.robots.some((r) => r.speciesId === 'l01_astral_observer') &&
+      this.map.openGateCount === 3 &&
+      this.weather === 'meteor_shower' &&
+      this.timePhase === 'night' &&
+      this.rng() < 0.38
+    ) {
+      const bot = this.spawnRobotAt('l01_astral_observer', 495, 290);
+      if (bot) {
+        this.audio.playLegendaryChime();
+        this.logDiaryInternal(
+          '【希少個体確認】流星群の夜、満ちた水鏡の向こうに純白の天球儀機体『星読み観測機』が静かに舞い降りた！',
+          { isLegendary: true, speciesId: 'l01_astral_observer' }
+        );
+      }
+    }
+
+    // Legendary #2: l02_crystal_tuner -> 3+ distinct Large Sovereign species active + Magnetic Storm
+    if (SPECIES_MAP.has('l02_crystal_tuner') && !this.robots.some((r) => r.speciesId === 'l02_crystal_tuner')) {
+      const distinctLarge = new Set(
+        this.robots
+          .map((r) => SPECIES_MAP.get(r.speciesId))
+          .filter((sp): sp is SpeciesDefinition => Boolean(sp && sp.tier === 'large'))
+          .map((sp) => sp.id)
+      );
+      if (distinctLarge.size >= 3 && this.weather === 'magnetic_storm' && this.rng() < 0.38) {
+        const bot = this.spawnRobotAt('l02_crystal_tuner', 480, 290);
+        if (bot) {
+          this.audio.playLegendaryChime();
+          this.logDiaryInternal(
+            '【希少個体確認】大型機たちの共鳴と磁気嵐が重なり、黄金の音叉を纏う『古代結晶の調律機』が中央広場へ顕現した！',
+            { isLegendary: true, speciesId: 'l02_crystal_tuner' }
+          );
+        }
+      }
+    }
+
+    // Legendary #3: l03_primordial_warden -> Day 30+ long-term stability + Rain
+    if (
+      SPECIES_MAP.has('l03_primordial_warden') &&
+      !this.robots.some((r) => r.speciesId === 'l03_primordial_warden') &&
+      this.day >= 30 &&
+      this.robots.length >= 20 &&
+      this.weather === 'rain' &&
+      this.rng() < 0.36
+    ) {
+      const bot = this.spawnRobotAt('l03_primordial_warden', 480, 260);
+      if (bot) {
+        this.audio.playLegendaryChime();
+        this.logDiaryInternal(
+          '【希少個体確認】永く穏やかに保たれた箱庭のにわか雨の中、花を冠した巨躯『苔むした原初の番人』が静かに歩み出た！',
+          { isLegendary: true, speciesId: 'l03_primordial_warden' }
+        );
+      }
+    }
+  }
+
+  private recordPopulationSnapshot(): void {
+    if (this.snapshotLastDay === this.day) return;
+    this.snapshotLastDay = this.day;
+    let tiny = 0, medium = 0, large = 0, special = 0;
+    for (const r of this.robots) {
+      const sp = SPECIES_MAP.get(r.speciesId);
+      if (!sp) continue;
+      if (sp.tier === 'tiny') tiny++;
+      else if (sp.tier === 'medium') medium++;
+      else if (sp.tier === 'large') large++;
+      else special++;
+    }
+    this.history.push({
+      day: this.day,
+      tiny,
+      medium,
+      large,
+      special,
+      waterPct: Math.round(this.map.waterRatio * 100),
+    });
+    if (this.history.length > 60) {
+      this.history.shift();
+    }
+  }
+
+  public get cellTileSize(): number {
+    return TILE_SIZE;
+  }
+}
