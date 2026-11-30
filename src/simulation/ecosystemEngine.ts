@@ -305,8 +305,8 @@ export class EcosystemEngine {
   }
 
   // Player Interventions
-  public playerToggleSluiceAt(worldX: number, worldY: number): boolean {
-    const gate = this.map.findSluiceNearPixel(worldX, worldY, 34);
+  public playerToggleSluiceAt(worldX: number, worldY: number, hitRadius = 34): boolean {
+    const gate = this.map.findSluiceNearPixel(worldX, worldY, Math.max(34, hitRadius));
     if (!gate) return false;
     this.map.toggleSluiceGate(gate.id);
     this.audio.playInterventionTone('sluice');
@@ -320,19 +320,26 @@ export class EcosystemEngine {
   }
 
   public playerDropCrystal(worldX: number, worldY: number): boolean {
-    if (!this.map.isWalkableFor(worldX, worldY, 'amphibious')) return false;
+    let tx = worldX;
+    let ty = worldY;
+    if (!this.map.isWalkableFor(tx, ty, 'amphibious')) {
+      const near = this.map.findNearestTile(tx, ty, (k) => k !== 'pillar' && k !== 'sluice_closed', 3);
+      if (!near) return false;
+      tx = near.x;
+      ty = near.y;
+    }
     this.spawnObjectInternal({
       kind: 'player_crystal',
-      x: worldX,
-      y: worldY,
+      x: tx,
+      y: ty,
       energy: 140,
       stage: 3,
       ttl: 150,
       playerPlaced: true,
     });
     this.effects.push({
-      x: worldX,
-      y: worldY,
+      x: tx,
+      y: ty,
       kind: 'pulse_gold',
       age: 0,
       maxAge: 1.0,
@@ -348,20 +355,32 @@ export class EcosystemEngine {
   }
 
   public playerPlaceAncientPart(worldX: number, worldY: number): boolean {
-    if (!this.map.isWalkableFor(worldX, worldY, 'land')) return false;
+    let tx = worldX;
+    let ty = worldY;
+    if (!this.map.isWalkableFor(tx, ty, 'land')) {
+      const near = this.map.findNearestTile(
+        tx,
+        ty,
+        (k) => k === 'stone' || k === 'plaza' || k === 'moss' || k === 'dry_canal' || k === 'bridge_h' || k === 'bridge_v',
+        3
+      );
+      if (!near) return false;
+      tx = near.x;
+      ty = near.y;
+    }
     const kind = this.rng() < 0.5 ? 'ancient_part_gear' : 'ancient_part_stone';
     this.spawnObjectInternal({
       kind,
-      x: worldX,
-      y: worldY,
+      x: tx,
+      y: ty,
       energy: 40,
       stage: 1,
       ttl: 240,
       playerPlaced: true,
     });
     this.effects.push({
-      x: worldX,
-      y: worldY,
+      x: tx,
+      y: ty,
       kind: 'spark',
       age: 0,
       maxAge: 0.65,
@@ -378,13 +397,14 @@ export class EcosystemEngine {
     return true;
   }
 
-  public findRobotAtPixel(worldX: number, worldY: number): RobotInstance | null {
+  public findRobotAtPixel(worldX: number, worldY: number, minHitRadius = 16): RobotInstance | null {
     let best: RobotInstance | null = null;
-    let bestDist = 26;
+    let bestDist = Math.max(28, minHitRadius + 8);
     for (const bot of this.robots) {
       const sp = SPECIES_MAP.get(bot.speciesId);
-      const hitR = sp ? Math.max(14, sp.frameWidth * 0.52) : 16;
-      const d = Math.hypot(bot.x - worldX, bot.y - bot.hopZ - worldY);
+      const centerY = bot.y - (sp ? sp.frameHeight * 0.38 : 8) - bot.hopZ;
+      const hitR = Math.max(minHitRadius, sp ? sp.frameWidth * 0.56 : 16);
+      const d = Math.hypot(bot.x - worldX, centerY - worldY);
       if (d <= hitR && d < bestDist) {
         best = bot;
         bestDist = d;

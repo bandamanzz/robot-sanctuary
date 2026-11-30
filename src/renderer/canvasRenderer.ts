@@ -32,10 +32,12 @@ export class SanctuaryCanvasRenderer {
   private ctx: CanvasRenderingContext2D;
   private assets: LoadedAssets;
 
-  public zoom = 2; // Strict integer pixel scale: 1, 2, 3, or 4
+  public zoom = 2; // Strict integer physical pixel scale (>= 1)
+  public dpr = 1;
   public camX = WORLD_WIDTH / 2;
   public camY = WORLD_HEIGHT / 2;
 
+  private initializedZoom = false;
   private animClock = 0;
   private meteors: MeteorParticle[] = [];
 
@@ -50,34 +52,96 @@ export class SanctuaryCanvasRenderer {
     this.resizeToContainer();
   }
 
+  public get maxZoom(): number {
+    return Math.max(4, this.dpr * 4);
+  }
+
+  public get defaultZoom(): number {
+    const cssW = this.canvas.width / Math.max(1, this.dpr);
+    if (cssW < 640) {
+      // Comfortable thumb-tappable pixel scale on smartphones while still strict integer physical px!
+      return Math.max(1, Math.round(this.dpr * 1.35));
+    }
+    if (cssW < 1024) {
+      return Math.max(1, Math.round(this.dpr * 1.5));
+    }
+    return this.dpr * 2;
+  }
+
+  public get displayZoomLabel(): string {
+    const cssScale = this.zoom / Math.max(1, this.dpr);
+    const rounded = Math.round(cssScale * 10) / 10;
+    return Number.isInteger(rounded) ? `${rounded}x` : `${rounded.toFixed(1)}x`;
+  }
+
   public resizeToContainer(): void {
     const rect = this.canvas.parentElement?.getBoundingClientRect();
-    if (!rect) return;
-    const dpr = Math.max(1, Math.round(window.devicePixelRatio || 1));
-    const w = Math.max(320, Math.floor(rect.width * dpr));
-    const h = Math.max(240, Math.floor(rect.height * dpr));
-    if (this.canvas.width !== w || this.canvas.height !== h) {
+    if (!rect || rect.width < 10 || rect.height < 10) return;
+    const nextDpr = Math.max(1, Math.min(3, Math.round(window.devicePixelRatio || 1)));
+    const w = Math.max(240, Math.floor(rect.width * nextDpr));
+    const h = Math.max(180, Math.floor(rect.height * nextDpr));
+
+    if (this.canvas.width !== w || this.canvas.height !== h || this.dpr !== nextDpr) {
+      const prevCssScale = this.initializedZoom ? this.zoom / Math.max(1, this.dpr) : null;
+      this.dpr = nextDpr;
       this.canvas.width = w;
       this.canvas.height = h;
-      // Pick comfortable initial integer zoom if first layout
-      if (w < 900) {
-        this.zoom = 1;
-      } else if (w >= 1920) {
-        this.zoom = 2;
+
+      if (!this.initializedZoom) {
+        this.zoom = this.defaultZoom;
+        this.initializedZoom = true;
+      } else if (prevCssScale !== null) {
+        this.zoom = Math.max(1, Math.min(this.maxZoom, Math.round(prevCssScale * this.dpr)));
       }
+      this.clampCamera();
     }
     this.ctx.imageSmoothingEnabled = false;
   }
 
   public setZoom(nextZoom: number): void {
-    this.zoom = Math.max(1, Math.min(4, Math.round(nextZoom)));
+    this.zoom = Math.max(1, Math.min(this.maxZoom, Math.round(nextZoom)));
+    this.clampCamera();
+  }
+
+  public setPhysicalZoomAt(nextZoom: number, clientX: number, clientY: number): void {
+    const clamped = Math.max(1, Math.min(this.maxZoom, Math.round(nextZoom)));
+    if (clamped === this.zoom) return;
+
+    const before = this.screenToWorld(clientX, clientY);
+    this.zoom = clamped;
+    const after = this.screenToWorld(clientX, clientY);
+    this.camX += before.x - after.x;
+    this.camY += before.y - after.y;
+    this.clampCamera();
+  }
+
+  public stepZoom(dir: -1 | 1, clientX?: number, clientY?: number): void {
+    const step = this.dpr >= 3 && this.zoom >= 4 ? 2 : 1;
+    const target = this.zoom + dir * step;
+    if (clientX !== undefined && clientY !== undefined) {
+      this.setPhysicalZoomAt(target, clientX, clientY);
+    } else {
+      this.setZoom(target);
+    }
+  }
+
+  public resetView(): void {
+    this.zoom = this.defaultZoom;
+    this.camX = WORLD_WIDTH / 2;
+    this.camY = WORLD_HEIGHT / 2;
+    this.clampCamera();
+  }
+
+  public cssRadiusToWorld(cssPx: number): number {
+    return (cssPx * this.dpr) / Math.max(1, this.zoom);
   }
 
   public screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
     const rect = this.canvas.getBoundingClientRect();
-    const dpr = this.canvas.width / Math.max(1, rect.width);
-    const sx = (clientX - rect.left) * dpr;
-    const sy = (clientY - rect.top) * dpr;
+    const scaleX = this.canvas.width / Math.max(1, rect.width);
+    const scaleY = this.canvas.height / Math.max(1, rect.height);
+    const sx = (clientX - rect.left) * scaleX;
+    const sy = (clientY - rect.top) * scaleY;
 
     const viewW = this.canvas.width / this.zoom;
     const viewH = this.canvas.height / this.zoom;
@@ -91,9 +155,25 @@ export class SanctuaryCanvasRenderer {
   }
 
   public clampCamera(): void {
-    const margin = 80;
-    this.camX = Math.max(margin, Math.min(WORLD_WIDTH - margin, this.camX));
-    this.camY = Math.max(margin, Math.min(WORLD_HEIGHT - margin, this.camY));
+    const viewW = this.canvas.width / Math.max(1, this.zoom);
+    const viewH = this.canvas.height / Math.max(1, this.zoom);
+    const pad = 24;
+
+    if (viewW >= WORLD_WIDTH + pad * 2) {
+      this.camX = WORLD_WIDTH / 2;
+    } else {
+      const minX = Math.min(WORLD_WIDTH / 2, viewW / 2 - pad);
+      const maxX = Math.max(WORLD_WIDTH / 2, WORLD_WIDTH - viewW / 2 + pad);
+      this.camX = Math.max(minX, Math.min(maxX, this.camX));
+    }
+
+    if (viewH >= WORLD_HEIGHT + pad * 2) {
+      this.camY = WORLD_HEIGHT / 2;
+    } else {
+      const minY = Math.min(WORLD_HEIGHT / 2, viewH / 2 - pad);
+      const maxY = Math.max(WORLD_HEIGHT / 2, WORLD_HEIGHT - viewH / 2 + pad);
+      this.camY = Math.max(minY, Math.min(maxY, this.camY));
+    }
   }
 
   private getTileSpriteSlot(kind: TileKind, variant: number, waterFrame: number): number {

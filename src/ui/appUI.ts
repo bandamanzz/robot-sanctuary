@@ -5,6 +5,12 @@ import type { EcosystemEngine } from '../simulation/ecosystemEngine';
 import type { DrawerMode, SpeciesTier, ToolMode } from '../types/simulation';
 import { TIME_PHASE_LABELS, WEATHER_LABELS } from '../world/weatherAndTime';
 
+interface ActivePointer {
+  x: number;
+  y: number;
+  pointerType: string;
+}
+
 export class SanctuaryUI {
   private engine: EcosystemEngine;
   private renderer: SanctuaryCanvasRenderer;
@@ -19,10 +25,10 @@ export class SanctuaryUI {
   private weatherEl!: HTMLElement;
   private diaryLinesEl!: HTMLElement;
   private diarySummaryEl!: HTMLElement;
-  private dexBtnEl!: HTMLButtonElement;
-  private audioBtnEl!: HTMLButtonElement;
+  private audioButtons: HTMLButtonElement[] = [];
   private toolCueEl!: HTMLElement;
   private viewportEl!: HTMLElement;
+  private zoomResetBtn!: HTMLButtonElement;
 
   private trackerPanelEl!: HTMLElement;
   private trackerCodeEl!: HTMLElement;
@@ -38,22 +44,31 @@ export class SanctuaryUI {
   private drawerBodyEl!: HTMLElement;
   private confirmModalEl!: HTMLElement;
 
-  private speedButtons = new Map<number, HTMLButtonElement>();
-  private toolButtons = new Map<ToolMode, HTMLButtonElement>();
+  private speedButtons = new Map<number, HTMLButtonElement[]>();
+  private toolButtons = new Map<ToolMode, HTMLButtonElement[]>();
+  private drawerButtons = new Map<DrawerMode, HTMLButtonElement[]>();
   private dexCanvases: Array<{ canvas: HTMLCanvasElement; speciesId: string; discovered: boolean }> = [];
   private dexAnimFrame = 0;
   private dexAnimTimer = 0;
   private uiRefreshTimer = 0;
 
-  // Pointer drag vs click state
-  private isDragging = false;
+  // Multi-touch & pointer gesture state (1-finger pan + 2-finger pinch-to-zoom + tap)
+  private activePointers = new Map<number, ActivePointer>();
   private dragMoved = false;
+  private gestureHadMultiTouch = false;
   private dragStartX = 0;
   private dragStartY = 0;
   private camStartX = 0;
   private camStartY = 0;
+  private pinchStartDist = 0;
+  private pinchStartZoom = 2;
 
-  constructor(root: HTMLElement, engine: EcosystemEngine, rendererOpt: { createRenderer: (canvas: HTMLCanvasElement) => SanctuaryCanvasRenderer }, assets: LoadedAssets) {
+  constructor(
+    root: HTMLElement,
+    engine: EcosystemEngine,
+    rendererOpt: { createRenderer: (canvas: HTMLCanvasElement) => SanctuaryCanvasRenderer },
+    assets: LoadedAssets
+  ) {
     this.engine = engine;
     this.assets = assets;
 
@@ -89,7 +104,7 @@ export class SanctuaryUI {
     root.innerHTML = `
       <header class="top-bar" id="top-bar">
         <div class="brand-cluster">
-          <h1 class="app-title">遺跡箱庭の観察日記</h1>
+          <h1 class="app-title"><span class="title-full">遺跡箱庭の観察日記</span><span class="title-compact">遺跡箱庭</span></h1>
           <div class="world-status">
             <span id="status-day-phase" class="mono-num">1日目・昼下がり</span>
             <span class="status-sep">/</span>
@@ -105,19 +120,25 @@ export class SanctuaryUI {
             <button id="speed-5" class="bar-btn mono-num" data-speed="5" title="5倍速">5x</button>
           </div>
 
-          <div class="btn-group" role="group" aria-label="介入ツール">
+          <div class="btn-group desktop-only-group" role="group" aria-label="介入ツール">
             <button id="tool-observe" class="bar-btn is-active" data-tool="observe">観察</button>
             <button id="tool-sluice" class="bar-btn" data-tool="sluice">水門</button>
             <button id="tool-crystal" class="bar-btn" data-tool="crystal">結晶投下</button>
             <button id="tool-part" class="bar-btn" data-tool="part">パーツ配置</button>
           </div>
 
-          <div class="btn-group" role="group" aria-label="環境音と記録">
-            <button id="btn-audio" class="bar-btn" title="Web Audio 環境音の切替">環境音 OFF</button>
-            <button id="btn-dex" class="bar-btn">図鑑 <span class="mono-num" id="dex-count-inline">0/0</span></button>
-            <button id="btn-diary" class="bar-btn">日記履歴</button>
-            <button id="btn-stats" class="bar-btn">統計</button>
-            <button id="btn-reset" class="bar-btn danger-btn" title="箱庭の初期化">初期化</button>
+          <div class="btn-group" role="group" aria-label="環境音">
+            <button id="btn-audio" class="bar-btn" data-audio-toggle="1" title="Web Audio 環境音の切替">
+              <span class="label-desktop">環境音 OFF</span>
+              <span class="label-mobile">音OFF</span>
+            </button>
+          </div>
+
+          <div class="btn-group desktop-only-group" role="group" aria-label="記録と統計">
+            <button id="btn-dex" class="bar-btn" data-drawer="encyclopedia">図鑑 <span class="mono-num dex-count-badge">0/0</span></button>
+            <button id="btn-diary" class="bar-btn" data-drawer="diary">日記履歴</button>
+            <button id="btn-stats" class="bar-btn" data-drawer="stats">統計</button>
+            <button id="btn-reset" class="bar-btn danger-btn" data-reset-trigger="1" title="箱庭の初期化">初期化</button>
           </div>
         </div>
       </header>
@@ -129,40 +150,50 @@ export class SanctuaryUI {
 
         <aside class="tracker-panel" id="tracker-panel" hidden>
           <div class="tracker-head">
-            <div>
+            <div class="tracker-title-wrap">
               <span class="tracker-code" id="tracker-code">ANT-01</span>
               <span class="tracker-name" id="tracker-name">行進アリ機</span>
             </div>
-            <button class="tracker-close" id="tracker-close" title="追尾を解除">×</button>
+            <button class="tracker-close" id="tracker-close" aria-label="追尾を解除" title="追尾を解除">×</button>
           </div>
           <div class="tracker-rows">
-            <span class="tracker-label">現在の様子</span>
+            <span class="tracker-label">様子</span>
             <span class="tracker-val" id="tracker-status">巡回中</span>
-            <span class="tracker-label">エネルギー</span>
-            <span class="tracker-val mono-num" id="tracker-energy">88%</span>
-            <span class="tracker-label">稼働日数</span>
-            <span class="tracker-val mono-num" id="tracker-age">0.4日</span>
+            <span class="tracker-label">電力 / 稼働</span>
+            <span class="tracker-val mono-num"><span id="tracker-energy">88%</span> / <span id="tracker-age">0.4日</span></span>
           </div>
         </aside>
 
+        <div class="sluice-floating-bar mini-hud-box" id="sluice-quick-bar" hidden>
+          <button class="bar-btn sluice-pill-btn" id="quick-gate-0">北水門</button>
+          <button class="bar-btn sluice-pill-btn" id="quick-gate-1">西水門</button>
+          <button class="bar-btn sluice-pill-btn" id="quick-gate-2">東水門</button>
+        </div>
+
         <div class="canvas-corner-controls">
-          <div class="mini-hud-box" id="sluice-quick-bar" hidden>
-            <button class="bar-btn" id="quick-gate-0">北水門</button>
-            <button class="bar-btn" id="quick-gate-1">西水門</button>
-            <button class="bar-btn" id="quick-gate-2">東水門</button>
-          </div>
-          <div class="mini-hud-box">
-            <button class="bar-btn mono-num" id="zoom-out" title="縮小">−</button>
-            <button class="bar-btn mono-num" id="zoom-reset" title="全体表示">2x</button>
-            <button class="bar-btn mono-num" id="zoom-in" title="拡大">＋</button>
+          <div class="mini-hud-box zoom-hud-box">
+            <button class="bar-btn mono-num zoom-btn" id="zoom-out" aria-label="縮小" title="縮小">−</button>
+            <button class="bar-btn mono-num zoom-btn" id="zoom-reset" title="標準表示へ戻す">2x</button>
+            <button class="bar-btn mono-num zoom-btn" id="zoom-in" aria-label="拡大" title="拡大">＋</button>
           </div>
         </div>
       </main>
 
-      <footer class="diary-strip" id="diary-strip">
+      <footer class="diary-strip" id="diary-strip" title="タップで観察日記の全履歴を表示">
         <div class="diary-latest-list" id="diary-latest-list"></div>
         <div class="diary-meta-right mono-num" id="diary-summary-meta"></div>
       </footer>
+
+      <nav class="mobile-dock" id="mobile-dock" aria-label="スマホ操作バー">
+        <button class="dock-btn is-active" data-tool="observe">観察</button>
+        <button class="dock-btn" data-tool="sluice">水門</button>
+        <button class="dock-btn" data-tool="crystal">結晶</button>
+        <button class="dock-btn" data-tool="part">パーツ</button>
+        <button class="dock-btn" data-drawer="encyclopedia">図鑑<span class="dock-sub mono-num dex-count-badge">0/0</span></button>
+        <button class="dock-btn" data-drawer="diary">日記</button>
+        <button class="dock-btn" data-drawer="stats">統計</button>
+        <button class="dock-btn danger-btn" data-reset-trigger="1">初期化</button>
+      </nav>
 
       <div class="drawer-backdrop" id="drawer-backdrop" hidden>
         <section class="drawer-sheet" role="dialog" aria-modal="true">
@@ -171,7 +202,7 @@ export class SanctuaryUI {
               <h2 class="drawer-title" id="drawer-title">発見図鑑</h2>
               <span class="drawer-subtitle" id="drawer-subtitle"></span>
             </div>
-            <button class="bar-btn" id="drawer-close">閉じる</button>
+            <button class="bar-btn drawer-close-btn" id="drawer-close">閉じる</button>
           </div>
           <div class="drawer-filter-bar" id="drawer-filter-bar" hidden></div>
           <div class="drawer-body" id="drawer-body"></div>
@@ -184,8 +215,8 @@ export class SanctuaryUI {
           <p class="confirm-desc">現在の箱庭の状態・観察日記・発見図鑑をすべてリセットし、1日目の朝から新しく観察を始めます。</p>
           <div class="confirm-actions">
             <div class="btn-group">
-              <button class="bar-btn" id="confirm-cancel">キャンセル</button>
-              <button class="bar-btn danger-btn" id="confirm-accept">初期化する</button>
+              <button class="bar-btn confirm-action-btn" id="confirm-cancel">キャンセル</button>
+              <button class="bar-btn danger-btn confirm-action-btn" id="confirm-accept">初期化する</button>
             </div>
           </div>
         </div>
@@ -196,10 +227,10 @@ export class SanctuaryUI {
     this.weatherEl = root.querySelector('#status-weather')!;
     this.diaryLinesEl = root.querySelector('#diary-latest-list')!;
     this.diarySummaryEl = root.querySelector('#diary-summary-meta')!;
-    this.dexBtnEl = root.querySelector('#btn-dex')!;
-    this.audioBtnEl = root.querySelector('#btn-audio')!;
+    this.audioButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-audio-toggle]'));
     this.toolCueEl = root.querySelector('#tool-cue')!;
     this.viewportEl = root.querySelector('#viewport-stage')!;
+    this.zoomResetBtn = root.querySelector<HTMLButtonElement>('#zoom-reset')!;
 
     this.trackerPanelEl = root.querySelector('#tracker-panel')!;
     this.trackerCodeEl = root.querySelector('#tracker-code')!;
@@ -216,30 +247,42 @@ export class SanctuaryUI {
     this.confirmModalEl = root.querySelector('#confirm-modal')!;
 
     for (const spd of [0, 1, 2, 5]) {
-      const btn = root.querySelector<HTMLButtonElement>(`#speed-${spd}`)!;
-      this.speedButtons.set(spd, btn);
+      this.speedButtons.set(spd, Array.from(root.querySelectorAll<HTMLButtonElement>(`[data-speed="${spd}"]`)));
     }
     for (const tool of ['observe', 'sluice', 'crystal', 'part'] as ToolMode[]) {
-      const btn = root.querySelector<HTMLButtonElement>(`#tool-${tool}`)!;
-      this.toolButtons.set(tool, btn);
+      this.toolButtons.set(tool, Array.from(root.querySelectorAll<HTMLButtonElement>(`[data-tool="${tool}"]`)));
     }
+    for (const drw of ['encyclopedia', 'diary', 'stats'] as DrawerMode[]) {
+      this.drawerButtons.set(drw, Array.from(root.querySelectorAll<HTMLButtonElement>(`[data-drawer="${drw}"]`)));
+    }
+  }
+
+  private updateZoomLabel(): void {
+    this.zoomResetBtn.textContent = this.renderer.displayZoomLabel;
   }
 
   private bindEvents(canvas: HTMLCanvasElement): void {
     // Speed buttons
-    for (const [spd, btn] of this.speedButtons.entries()) {
-      btn.addEventListener('click', () => {
-        this.engine.speedMultiplier = spd as 0 | 1 | 2 | 5;
-        this.syncControlStates();
-      });
+    for (const [spd, btns] of this.speedButtons.entries()) {
+      for (const btn of btns) {
+        btn.addEventListener('click', () => {
+          this.engine.speedMultiplier = spd as 0 | 1 | 2 | 5;
+          this.syncControlStates();
+        });
+      }
     }
 
-    // Tool buttons
-    for (const [tool, btn] of this.toolButtons.entries()) {
-      btn.addEventListener('click', () => {
-        this.activeTool = tool;
-        this.syncControlStates();
-      });
+    // Tool buttons (both desktop top-bar & mobile thumb dock)
+    for (const [tool, btns] of this.toolButtons.entries()) {
+      for (const btn of btns) {
+        btn.addEventListener('click', () => {
+          this.activeTool = tool;
+          if (this.activeDrawer !== 'none') {
+            this.toggleDrawer('none');
+          }
+          this.syncControlStates();
+        });
+      }
     }
 
     // Quick sluice buttons
@@ -255,24 +298,41 @@ export class SanctuaryUI {
     });
 
     // Audio toggle
-    this.audioBtnEl.addEventListener('click', () => {
-      const on = this.engine.audio.toggle();
-      this.audioBtnEl.textContent = on ? '環境音 ON' : '環境音 OFF';
-      this.audioBtnEl.classList.toggle('is-audio-on', on);
+    for (const btn of this.audioButtons) {
+      btn.addEventListener('click', () => {
+        const on = this.engine.audio.toggle();
+        for (const b of this.audioButtons) {
+          const desk = b.querySelector('.label-desktop');
+          const mob = b.querySelector('.label-mobile');
+          if (desk) desk.textContent = on ? '環境音 ON' : '環境音 OFF';
+          if (mob) mob.textContent = on ? '音ON' : '音OFF';
+          b.classList.toggle('is-audio-on', on);
+        }
+      });
+    }
+
+    // Drawers (both desktop & mobile dock)
+    for (const [drw, btns] of this.drawerButtons.entries()) {
+      for (const btn of btns) {
+        btn.addEventListener('click', () => this.toggleDrawer(drw));
+      }
+    }
+
+    // Tapping the bottom diary strip opens Diary History cleanly
+    document.querySelector('#diary-strip')?.addEventListener('click', () => {
+      this.toggleDrawer('diary');
     });
 
-    // Drawers
-    this.dexBtnEl.addEventListener('click', () => this.toggleDrawer('encyclopedia'));
-    document.querySelector('#btn-diary')?.addEventListener('click', () => this.toggleDrawer('diary'));
-    document.querySelector('#btn-stats')?.addEventListener('click', () => this.toggleDrawer('stats'));
     document.querySelector('#drawer-close')?.addEventListener('click', () => this.toggleDrawer('none'));
     this.drawerBackdropEl.addEventListener('click', (ev) => {
       if (ev.target === this.drawerBackdropEl) this.toggleDrawer('none');
     });
 
     // Reset confirmation
-    document.querySelector('#btn-reset')?.addEventListener('click', () => {
-      this.confirmModalEl.hidden = false;
+    document.querySelectorAll('[data-reset-trigger]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.confirmModalEl.hidden = false;
+      });
     });
     document.querySelector('#confirm-cancel')?.addEventListener('click', () => {
       this.confirmModalEl.hidden = true;
@@ -295,84 +355,147 @@ export class SanctuaryUI {
     });
 
     // Zoom controls
-    const zoomResetBtn = document.querySelector<HTMLButtonElement>('#zoom-reset')!;
-    const updateZoomLabel = () => {
-      zoomResetBtn.textContent = `${this.renderer.zoom}x`;
-    };
     document.querySelector('#zoom-in')?.addEventListener('click', () => {
-      this.renderer.setZoom(this.renderer.zoom + 1);
-      updateZoomLabel();
+      this.renderer.stepZoom(1);
+      this.updateZoomLabel();
     });
     document.querySelector('#zoom-out')?.addEventListener('click', () => {
-      this.renderer.setZoom(this.renderer.zoom - 1);
-      updateZoomLabel();
+      this.renderer.stepZoom(-1);
+      this.updateZoomLabel();
     });
-    zoomResetBtn.addEventListener('click', () => {
-      this.renderer.setZoom(2);
-      this.renderer.camX = 480;
-      this.renderer.camY = 304;
+    this.zoomResetBtn.addEventListener('click', () => {
+      this.renderer.resetView();
       this.engine.trackedRobotId = null;
-      updateZoomLabel();
+      this.updateZoomLabel();
     });
 
-    // Canvas wheel zoom
+    // Desktop trackpad / mouse wheel zoom anchored at cursor
     canvas.addEventListener(
       'wheel',
       (ev) => {
         ev.preventDefault();
         const dir = ev.deltaY < 0 ? 1 : -1;
-        this.renderer.setZoom(this.renderer.zoom + dir);
-        updateZoomLabel();
+        this.renderer.stepZoom(dir, ev.clientX, ev.clientY);
+        this.updateZoomLabel();
       },
       { passive: false }
     );
 
-    // Canvas pointer drag & click interactions
+    // Unified Multi-Touch (1-finger pan, 2-finger pinch-zoom, forgiving touch tap) + Mouse support
     canvas.addEventListener('pointerdown', (ev) => {
-      this.isDragging = true;
-      this.dragMoved = false;
-      this.dragStartX = ev.clientX;
-      this.dragStartY = ev.clientY;
-      this.camStartX = this.renderer.camX;
-      this.camStartY = this.renderer.camY;
-      canvas.setPointerCapture(ev.pointerId);
+      this.activePointers.set(ev.pointerId, {
+        x: ev.clientX,
+        y: ev.clientY,
+        pointerType: ev.pointerType,
+      });
+      try {
+        canvas.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore synthetic events without active pointerId
+      }
+
+      if (this.activePointers.size === 1) {
+        this.dragMoved = false;
+        this.gestureHadMultiTouch = false;
+        this.dragStartX = ev.clientX;
+        this.dragStartY = ev.clientY;
+        this.camStartX = this.renderer.camX;
+        this.camStartY = this.renderer.camY;
+      } else if (this.activePointers.size === 2) {
+        this.gestureHadMultiTouch = true;
+        this.dragMoved = true;
+        const pts = Array.from(this.activePointers.values());
+        this.pinchStartDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        this.pinchStartZoom = this.renderer.zoom;
+      }
     });
 
     canvas.addEventListener('pointermove', (ev) => {
-      if (!this.isDragging) return;
-      const dx = ev.clientX - this.dragStartX;
-      const dy = ev.clientY - this.dragStartY;
-      if (Math.hypot(dx, dy) > 5) {
-        this.dragMoved = true;
+      const stored = this.activePointers.get(ev.pointerId);
+      if (!stored) return;
+      stored.x = ev.clientX;
+      stored.y = ev.clientY;
+
+      if (this.activePointers.size === 2) {
+        const pts = Array.from(this.activePointers.values());
+        const curDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const ratio = curDist / this.pinchStartDist;
+        const targetZoom = Math.round(this.pinchStartZoom * ratio);
         this.engine.trackedRobotId = null;
-        const dpr = canvas.width / Math.max(1, canvas.getBoundingClientRect().width);
-        this.renderer.camX = this.camStartX - (dx * dpr) / this.renderer.zoom;
-        this.renderer.camY = this.camStartY - (dy * dpr) / this.renderer.zoom;
-        this.renderer.clampCamera();
+        this.renderer.setPhysicalZoomAt(targetZoom, midX, midY);
+        this.updateZoomLabel();
+        return;
+      }
+
+      if (this.activePointers.size === 1 && !this.gestureHadMultiTouch) {
+        const dx = ev.clientX - this.dragStartX;
+        const dy = ev.clientY - this.dragStartY;
+        // Touchscreens naturally roll 6-10px on tap; use 12px threshold for touch, 5px for mouse
+        const moveThreshold = ev.pointerType === 'touch' ? 12 : 5;
+        if (Math.hypot(dx, dy) > moveThreshold) {
+          this.dragMoved = true;
+          this.engine.trackedRobotId = null;
+          const rect = canvas.getBoundingClientRect();
+          const scaleX = canvas.width / Math.max(1, rect.width);
+          const scaleY = canvas.height / Math.max(1, rect.height);
+          this.renderer.camX = this.camStartX - (dx * scaleX) / this.renderer.zoom;
+          this.renderer.camY = this.camStartY - (dy * scaleY) / this.renderer.zoom;
+          this.renderer.clampCamera();
+        }
       }
     });
 
-    canvas.addEventListener('pointerup', (ev) => {
-      if (!this.isDragging) return;
-      this.isDragging = false;
-      if (!this.dragMoved) {
-        this.handleCanvasClick(ev.clientX, ev.clientY);
+    const finishPointer = (ev: PointerEvent, isCancel: boolean) => {
+      const wasActive = this.activePointers.has(ev.pointerId);
+      this.activePointers.delete(ev.pointerId);
+
+      if (
+        wasActive &&
+        !isCancel &&
+        this.activePointers.size === 0 &&
+        !this.dragMoved &&
+        !this.gestureHadMultiTouch
+      ) {
+        this.handleCanvasTap(ev.clientX, ev.clientY, ev.pointerType === 'touch');
       }
-    });
+
+      // If transitioning from 2 fingers down to 1 finger, re-anchor single-finger pan smoothly
+      if (this.activePointers.size === 1) {
+        const remaining = Array.from(this.activePointers.values())[0];
+        this.dragStartX = remaining.x;
+        this.dragStartY = remaining.y;
+        this.camStartX = this.renderer.camX;
+        this.camStartY = this.renderer.camY;
+      }
+    };
+
+    canvas.addEventListener('pointerup', (ev) => finishPointer(ev, false));
+    canvas.addEventListener('pointercancel', (ev) => finishPointer(ev, true));
 
     window.addEventListener('resize', () => {
       this.renderer.resizeToContainer();
-      updateZoomLabel();
+      this.updateZoomLabel();
     });
-    updateZoomLabel();
+    window.addEventListener('orientationchange', () => {
+      setTimeout(() => {
+        this.renderer.resizeToContainer();
+        this.updateZoomLabel();
+      }, 120);
+    });
+    this.updateZoomLabel();
   }
 
-  private handleCanvasClick(clientX: number, clientY: number): void {
+  private handleCanvasTap(clientX: number, clientY: number, isTouch: boolean): void {
     const world = this.renderer.screenToWorld(clientX, clientY);
+    const touchWorldR = isTouch ? Math.max(22, this.renderer.cssRadiusToWorld(24)) : 16;
+    const sluiceHitR = isTouch ? Math.max(36, this.renderer.cssRadiusToWorld(28)) : 34;
 
     if (this.activeTool === 'sluice') {
-      this.engine.playerToggleSluiceAt(world.x, world.y);
+      this.engine.playerToggleSluiceAt(world.x, world.y, sluiceHitR);
       this.syncControlStates();
+      this.refreshTopStatus();
       return;
     }
 
@@ -386,16 +509,17 @@ export class SanctuaryUI {
       return;
     }
 
-    // Observe mode: click robot to follow, or click directly on a sluice gate to toggle!
-    const bot = this.engine.findRobotAtPixel(world.x, world.y);
+    // Observe mode: tap robot to follow, or tap directly on a sluice gate to toggle!
+    const bot = this.engine.findRobotAtPixel(world.x, world.y, touchWorldR);
     if (bot) {
       this.engine.trackedRobotId = bot.id;
       this.updateTrackerHUD();
       return;
     }
 
-    if (this.engine.playerToggleSluiceAt(world.x, world.y)) {
+    if (this.engine.playerToggleSluiceAt(world.x, world.y, sluiceHitR)) {
       this.syncControlStates();
+      this.refreshTopStatus();
       return;
     }
 
@@ -404,11 +528,20 @@ export class SanctuaryUI {
   }
 
   private syncControlStates(): void {
-    for (const [spd, btn] of this.speedButtons.entries()) {
-      btn.classList.toggle('is-active', this.engine.speedMultiplier === spd);
+    for (const [spd, btns] of this.speedButtons.entries()) {
+      for (const btn of btns) {
+        btn.classList.toggle('is-active', this.engine.speedMultiplier === spd);
+      }
     }
-    for (const [tool, btn] of this.toolButtons.entries()) {
-      btn.classList.toggle('is-active', this.activeTool === tool);
+    for (const [tool, btns] of this.toolButtons.entries()) {
+      for (const btn of btns) {
+        btn.classList.toggle('is-active', this.activeTool === tool && this.activeDrawer === 'none');
+      }
+    }
+    for (const [drw, btns] of this.drawerButtons.entries()) {
+      for (const btn of btns) {
+        btn.classList.toggle('is-active', this.activeDrawer === drw);
+      }
     }
 
     this.viewportEl.classList.toggle('tool-action', this.activeTool !== 'observe');
@@ -429,24 +562,24 @@ export class SanctuaryUI {
       this.toolCueEl.hidden = true;
     } else if (this.activeTool === 'sluice') {
       this.toolCueEl.hidden = false;
-      this.toolCueEl.textContent = 'マップ上の水門（または右下の北・西・東水門ボタン）をクリックして水位を調整';
+      this.toolCueEl.textContent = '水門（または下の北・西・東水門ボタン）をタップして水位を調整';
     } else if (this.activeTool === 'crystal') {
       this.toolCueEl.hidden = false;
-      this.toolCueEl.textContent = '任意の場所をクリックして光のエネルギー結晶を投下';
+      this.toolCueEl.textContent = '箱庭をタップして光のエネルギー結晶を投下';
     } else if (this.activeTool === 'part') {
       this.toolCueEl.hidden = false;
-      this.toolCueEl.textContent = '石畳や苔の上をクリックして古代パーツ（歯車・石材）を配置';
+      this.toolCueEl.textContent = '石畳や苔をタップして古代パーツを配置';
     }
 
     this.syncDexButtonCount();
   }
 
   private syncDexButtonCount(): void {
-    const countSpan = document.querySelector('#dex-count-inline');
-    if (!countSpan) return;
     const total = SPECIES_LIST.length;
     const found = SPECIES_LIST.filter((s) => Boolean(this.engine.discovered[s.id])).length;
-    countSpan.textContent = `${found}/${total}`;
+    document.querySelectorAll('.dex-count-badge').forEach((el) => {
+      el.textContent = `${found}/${total}`;
+    });
   }
 
   public tickUI(realDt: number): void {
@@ -457,7 +590,6 @@ export class SanctuaryUI {
       this.updateTrackerHUD();
     }
 
-    // Animate live pixel-art canvases when Encyclopedia drawer is open
     if (this.activeDrawer === 'encyclopedia' && this.dexCanvases.length > 0) {
       this.dexAnimTimer += realDt;
       if (this.dexAnimTimer >= 0.28) {
@@ -519,10 +651,12 @@ export class SanctuaryUI {
       this.activeDrawer = 'none';
       this.drawerBackdropEl.hidden = true;
       this.dexCanvases = [];
+      this.syncControlStates();
       return;
     }
     this.activeDrawer = mode;
     this.drawerBackdropEl.hidden = false;
+    this.syncControlStates();
     this.renderDrawerContent();
   }
 
@@ -553,10 +687,10 @@ export class SanctuaryUI {
       { key: 'legendary', label: `真の希少 (${SPECIES_LIST.filter((s) => s.tier === 'legendary').length})` },
     ];
 
-    this.drawerFilterBarEl.innerHTML = `<div class="btn-group">${tabs
+    this.drawerFilterBarEl.innerHTML = `<div class="btn-group filter-scroll-group">${tabs
       .map(
         (t) =>
-          `<button class="bar-btn ${this.dexFilter === t.key ? 'is-active' : ''}" data-dex-filter="${t.key}">${t.label}</button>`
+          `<button class="bar-btn filter-tab-btn ${this.dexFilter === t.key ? 'is-active' : ''}" data-dex-filter="${t.key}">${t.label}</button>`
       )
       .join('')}</div>`;
 
@@ -747,7 +881,6 @@ export class SanctuaryUI {
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle horizontal guide lines
     ctx.strokeStyle = '#1f2933';
     ctx.lineWidth = 1;
     for (let i = 1; i <= 3; i++) {
