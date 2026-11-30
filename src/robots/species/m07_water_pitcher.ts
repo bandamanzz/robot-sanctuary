@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m07WaterPitcher: SpeciesDefinition = {
@@ -29,13 +29,13 @@ export const m07WaterPitcher: SpeciesDefinition = {
         bot.x,
         bot.y,
         (t) => t === 'canal_water' || t === 'basin_water',
-        20
+        26
       );
       if (canal) {
         bot.statusText = '水路のほとりでお腹のタンクに水を補給中';
-        const near = moveToward(bot, canal.x, canal.y, this.baseSpeed, 'land', ctx, 24);
+        const near = moveToward(bot, canal.x, canal.y, this.baseSpeed, 'land', ctx, 26);
         stepAnim(bot, ctx.dt, 5);
-        if (near) {
+        if (near || Math.hypot(canal.x - bot.x, canal.y - bot.y) <= 28) {
           bot.memory.waterTank = 100;
           ctx.emitEffect({
             x: canal.x,
@@ -50,39 +50,46 @@ export const m07WaterPitcher: SpeciesDefinition = {
       }
     }
 
-    // Have water: look for warm robot to cool down first!
     const warmBot = ctx.findNearestRobot(
       bot.id,
       bot.x,
       bot.y,
-      (other) => other.heat > 38 && other.speciesId !== 'm07_water_pitcher',
+      (other) =>
+        !isTargetIgnored(bot, other.id) &&
+        other.heat > 38 &&
+        other.speciesId !== 'm07_water_pitcher',
       180
     );
     if (warmBot) {
       bot.statusText = `${warmBot.uid} へ冷たい水をかけて冷却中`;
-      const near = moveToward(bot, warmBot.x, warmBot.y, this.baseSpeed * 1.05, 'land', ctx, 20);
-      if (near) {
-        bot.animFrame = 2;
-        warmBot.heat = Math.max(6, warmBot.heat - ctx.dt * 28);
-        bot.memory.waterTank = waterLevel - ctx.dt * 18;
+      const near = moveToward(bot, warmBot.x, warmBot.y, this.baseSpeed * 1.05, 'land', ctx, 24);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, warmBot.id, 12);
       } else {
-        stepAnim(bot, ctx.dt, 5.5);
+        if (near || Math.hypot(warmBot.x - bot.x, warmBot.y - bot.y) <= 30) {
+          bot.animFrame = 2;
+          warmBot.heat = Math.max(6, warmBot.heat - ctx.dt * 28);
+          bot.memory.waterTank = waterLevel - ctx.dt * 18;
+        } else {
+          stepAnim(bot, ctx.dt, 5.5);
+        }
+        return;
       }
-      return;
     }
 
-    // Otherwise water moss patches
     const moss = ctx.findNearestTile(bot.x, bot.y, (t) => t === 'moss', 16);
     if (moss) {
       bot.statusText = '苔庭にみずみずしい水滴を散水中';
-      const near = moveToward(bot, moss.x, moss.y, this.baseSpeed, 'land', ctx, 14);
-      if (near) {
-        bot.animFrame = 2;
-        bot.memory.waterTank = waterLevel - ctx.dt * 14;
-      } else {
-        stepAnim(bot, ctx.dt, 5);
+      const near = moveToward(bot, moss.x, moss.y, this.baseSpeed, 'land', ctx, 16);
+      if (!bot.memory.unreachable) {
+        if (near) {
+          bot.animFrame = 2;
+          bot.memory.waterTank = waterLevel - ctx.dt * 14;
+        } else {
+          stepAnim(bot, ctx.dt, 5);
+        }
+        return;
       }
-      return;
     }
 
     bot.statusText = '水差しを揺らしてよちよち巡回中';

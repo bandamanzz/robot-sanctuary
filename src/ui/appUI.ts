@@ -523,6 +523,11 @@ export class SanctuaryUI {
       return;
     }
 
+    if (this.engine.playerInvokeAncientCoreAt(world.x, world.y, touchWorldR)) {
+      this.refreshTopStatus();
+      return;
+    }
+
     this.engine.trackedRobotId = null;
     this.trackerPanelEl.hidden = true;
   }

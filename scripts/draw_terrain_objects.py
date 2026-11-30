@@ -293,6 +293,15 @@ def generate_objects(out_path: Path) -> None:
     hline(o11, 7, 17, 18, (106, 164, 124, 255))
     objs.append(apply_dark_outline(o11))
 
+    # 12: Relic Crystal #4 - Phoenix Sun-Plume Crystal (l04_chrono_phoenix)
+    o12 = new_canvas(ow, oh)
+    line(o12, 12, 4, 7, 15, (255, 88, 64, 255))
+    line(o12, 12, 4, 17, 15, (255, 88, 64, 255))
+    rect(o12, 9, 8, 15, 18, (255, 162, 36, 255))
+    vline(o12, 12, 3, 19, (255, 244, 168, 255))
+    hline(o12, 8, 16, 18, (255, 252, 255, 255))
+    objs.append(apply_dark_outline(o12))
+
     sheet = new_canvas(ow * len(objs), oh)
     for i, o in enumerate(objs):
         sheet.paste(o, (i * ow, 0))

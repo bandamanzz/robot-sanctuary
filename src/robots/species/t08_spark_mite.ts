@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { canTraverse, handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const t08SparkMite: SpeciesDefinition = {
@@ -26,25 +26,40 @@ export const t08SparkMite: SpeciesDefinition = {
     const crystal = ctx.findNearestObject(
       bot.x,
       bot.y,
-      (o) => o.kind === 'energy_crystal' || o.kind === 'player_crystal' || o.kind.startsWith('relic_'),
+      (o) =>
+        !isTargetIgnored(bot, o.id) &&
+        (o.kind === 'energy_crystal' || o.kind === 'player_crystal' || o.kind.startsWith('relic_')),
       230
     );
 
     if (crystal) {
-      const orbitDir = (bot.id.charCodeAt(bot.id.length - 1) % 2 === 0 ? 1 : -1) * 1.8;
-      const angle = (typeof bot.memory.orbitAngle === 'number' ? bot.memory.orbitAngle : 0) + ctx.dt * orbitDir;
+      let dirSign = typeof bot.memory.orbitSign === 'number' ? bot.memory.orbitSign : (bot.id.charCodeAt(bot.id.length - 1) % 2 === 0 ? 1 : -1);
+      let angle = (typeof bot.memory.orbitAngle === 'number' ? bot.memory.orbitAngle : 0) + ctx.dt * 1.8 * dirSign;
+
+      let ox = crystal.x + Math.cos(angle) * 18;
+      let oy = crystal.y + Math.sin(angle) * 13;
+      if (!canTraverse(ox, oy, 'land', ctx)) {
+        // Reverse arc along dry side if crystal sits next to canal!
+        dirSign = -dirSign;
+        bot.memory.orbitSign = dirSign;
+        angle += ctx.dt * 3.6 * dirSign;
+        ox = crystal.x + Math.cos(angle) * 15;
+        oy = crystal.y + Math.sin(angle) * 11;
+      }
       bot.memory.orbitAngle = angle;
 
-      const ox = crystal.x + Math.cos(angle) * 18;
-      const oy = crystal.y + Math.sin(angle) * 13;
-      moveToward(bot, ox, oy, this.baseSpeed * 1.1, 'land', ctx, 3);
-      stepAnim(bot, ctx.dt, 8, [0, 2]);
-
-      // Sustain crystal charge slightly!
-      crystal.energy = Math.min(150, crystal.energy + ctx.dt * 1.1);
-      bot.energy = Math.min(100, bot.energy + ctx.dt * 4);
-      bot.statusText = '結晶の周りを回って静電エネルギーを増幅中';
-      return;
+      const targetX = canTraverse(ox, oy, 'land', ctx) ? ox : crystal.x;
+      const targetY = canTraverse(ox, oy, 'land', ctx) ? oy : crystal.y;
+      moveToward(bot, targetX, targetY, this.baseSpeed * 1.1, 'land', ctx, 4);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, crystal.id, 14);
+      } else {
+        stepAnim(bot, ctx.dt, 8, [0, 2]);
+        crystal.energy = Math.min(150, crystal.energy + ctx.dt * 1.1);
+        bot.energy = Math.min(100, bot.energy + ctx.dt * 4);
+        bot.statusText = '結晶の周りを回って静電エネルギーを増幅中';
+        return;
+      }
     }
 
     bot.statusText = '帯電できる結晶を探して散策中';

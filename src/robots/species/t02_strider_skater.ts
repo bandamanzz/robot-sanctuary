@@ -26,7 +26,7 @@ export const t02StriderSkater: SpeciesDefinition = {
         bot.x,
         bot.y,
         (t) => t === 'canal_water' || t === 'basin_water',
-        25
+        52
       );
       if (nearestWater) {
         bot.statusText = '水のある水路へ退避移動中';

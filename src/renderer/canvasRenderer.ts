@@ -16,6 +16,7 @@ const OBJECT_SPRITE_INDEX: Record<WorldObjectKind, number> = {
   relic_astral: 9,
   relic_harmonic: 10,
   relic_primordial: 11,
+  relic_phoenix: 12,
 };
 
 interface MeteorParticle {
@@ -304,10 +305,15 @@ export class SanctuaryCanvasRenderer {
           ctx.fill();
         }
       }
-      // Lighthouse & Lantern guide bots illuminate wide warm circles at night!
+      // Lighthouse, Sun Chariot & Lantern guide bots illuminate wide warm circles at night!
       for (const bot of engine.robots) {
-        if (bot.speciesId === 'g04_beacon_tower' || bot.speciesId === 'm08_lantern_guide' || bot.speciesId === 'p03_mist_gondola') {
-          const rad = bot.speciesId === 'g04_beacon_tower' ? 76 : 44;
+        if (
+          bot.speciesId === 'g04_beacon_tower' ||
+          bot.speciesId === 'g09_sun_chariot' ||
+          bot.speciesId === 'm08_lantern_guide' ||
+          bot.speciesId === 'p03_mist_gondola'
+        ) {
+          const rad = bot.speciesId === 'g04_beacon_tower' || bot.speciesId === 'g09_sun_chariot' ? 76 : 44;
           const grad = ctx.createRadialGradient(bot.x, bot.y, 4, bot.x, bot.y, rad);
           grad.addColorStop(0, `rgba(255, 212, 118, ${(0.26 * darkness).toFixed(3)})`);
           grad.addColorStop(1, 'rgba(255, 212, 118, 0)');
@@ -361,7 +367,7 @@ export class SanctuaryCanvasRenderer {
       }
     }
 
-    // 5. Render Weather Overlays (Rain, Soft Fog, Meteor Shower)
+    // 5. Render Weather Overlays
     this.drawWeatherOverlay(engine, realDt, originX, originY, viewW, viewH);
 
     ctx.restore();
@@ -462,7 +468,6 @@ export class SanctuaryCanvasRenderer {
       const bh = frameH + 6;
       ctx.strokeStyle = '#ffd166';
       ctx.lineWidth = 1;
-      // 4 crisp corner ticks
       ctx.beginPath();
       ctx.moveTo(bx, by + 4); ctx.lineTo(bx, by); ctx.lineTo(bx + 4, by);
       ctx.moveTo(bx + bw - 4, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + 4);
@@ -485,7 +490,6 @@ export class SanctuaryCanvasRenderer {
       ctx.font = '500 7px monospace';
       ctx.fillText('zZ', x + 2, y + bob);
     } else if (emote === 'greet') {
-      // Antenna flash sparkle
       ctx.fillStyle = '#ffe066';
       ctx.fillRect(x - 1, y - 3 + bob, 3, 1);
       ctx.fillRect(x, y - 4 + bob, 1, 3);
@@ -536,7 +540,6 @@ export class SanctuaryCanvasRenderer {
       }
       ctx.stroke();
     } else if (engine.weather === 'fog') {
-      // Soft rolling mist layers (kept translucent so warm robots pop clearly!)
       const shift = Math.sin(this.animClock * 0.35) * 30;
       ctx.fillStyle = 'rgba(195, 214, 226, 0.14)';
       ctx.fillRect(ox, oy, vw, vh);
@@ -555,6 +558,52 @@ export class SanctuaryCanvasRenderer {
           life: 0,
           maxLife: 0.65 + Math.random() * 0.35,
         });
+      }
+    } else if (engine.weather === 'aurora_night') {
+      // Soft translucent emerald & rose aurora curtains gently undulating in upper sky
+      ctx.save();
+      for (let band = 0; band < 3; band++) {
+        const waveY = oy + vh * (0.14 + band * 0.12) + Math.sin(this.animClock * 0.8 + band * 1.4) * 14;
+        const grad = ctx.createLinearGradient(ox, waveY - 28, ox, waveY + 28);
+        grad.addColorStop(0, 'rgba(110, 230, 200, 0)');
+        grad.addColorStop(
+          0.5,
+          band % 2 === 0 ? 'rgba(110, 235, 205, 0.11)' : 'rgba(255, 165, 210, 0.09)'
+        );
+        grad.addColorStop(1, 'rgba(110, 230, 200, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(ox, waveY - 28, vw, 56);
+      }
+      ctx.restore();
+    } else if (engine.weather === 'pollen_wind') {
+      // Drifting warm peach & pale-gold pixel petals across breeze
+      const t = this.animClock * 42;
+      for (let i = 0; i < 36; i++) {
+        const px = ox + ((i * 83 + t * 1.35) % (vw + 20)) - 10;
+        const py = oy + ((i * 61 + t * 0.55 + Math.sin(this.animClock * 2 + i) * 6) % (vh + 20)) - 10;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 224, 130, 0.72)' : 'rgba(255, 168, 182, 0.72)';
+        ctx.fillRect(Math.round(px), Math.round(py), 2, 2);
+      }
+    } else if (engine.weather === 'solar_halo') {
+      // Gentle warm golden solar halo centered around Ancient Core
+      const grad = ctx.createRadialGradient(480, 304, 16, 480, 304, 190);
+      grad.addColorStop(0, 'rgba(255, 226, 128, 0.15)');
+      grad.addColorStop(0.6, 'rgba(255, 204, 96, 0.07)');
+      grad.addColorStop(1, 'rgba(255, 204, 96, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(480, 304, 190, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (engine.weather === 'crystal_bloom') {
+      // Twinkling starlight glints rising softly across flagstones
+      for (let i = 0; i < 20; i++) {
+        const phase = (this.animClock * 1.8 + i * 0.7) % 1;
+        if (phase < 0.55) {
+          const gx = ox + ((i * 137) % vw);
+          const gy = oy + ((i * 89) % vh) - phase * 10;
+          ctx.fillStyle = `rgba(185, 245, 255, ${(0.65 - phase).toFixed(2)})`;
+          ctx.fillRect(Math.round(gx), Math.round(gy), 2, 2);
+        }
       }
     }
 

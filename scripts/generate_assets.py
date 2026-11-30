@@ -65,6 +65,13 @@ def main() -> None:
     except ImportError:
         pass
 
+    try:
+        from sprites_phase5 import generate_phase5_robots  # type: ignore
+
+        all_ids.extend(generate_phase5_robots(robots_dir))
+    except ImportError:
+        pass
+
     print(f"[OK] Generated {len(all_ids)} robot sprite sheets: {', '.join(all_ids)}")
     verify_unique_silhouettes(robots_dir)
 

@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m11ChimneyCooler: SpeciesDefinition = {
@@ -26,27 +26,34 @@ export const m11ChimneyCooler: SpeciesDefinition = {
       bot.id,
       bot.x,
       bot.y,
-      (other) => other.speciesId !== 'm11_chimney_cooler' && other.heat > 32,
+      (other) =>
+        !isTargetIgnored(bot, other.id) &&
+        other.speciesId !== 'm11_chimney_cooler' &&
+        other.heat > 32,
       180
     );
 
     if (warmPeer) {
       bot.statusText = `${warmPeer.uid} たちの排熱を回収して蒸気冷却中`;
-      const near = moveToward(bot, warmPeer.x, warmPeer.y, this.baseSpeed, 'land', ctx, 24);
-      if (near) {
-        bot.animFrame = 2;
-        bot.emote = 'steam';
-        bot.emoteTimer = 0.8;
-        for (const other of ctx.robots) {
-          if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 50) {
-            other.heat = Math.max(6, other.heat - ctx.dt * 20);
-          }
-        }
-        bot.heat = Math.max(8, bot.heat - ctx.dt * 12);
+      const near = moveToward(bot, warmPeer.x, warmPeer.y, this.baseSpeed, 'land', ctx, 26);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, warmPeer.id, 12);
       } else {
-        stepAnim(bot, ctx.dt, 5);
+        if (near || Math.hypot(warmPeer.x - bot.x, warmPeer.y - bot.y) <= 32) {
+          bot.animFrame = 2;
+          bot.emote = 'steam';
+          bot.emoteTimer = 0.8;
+          for (const other of ctx.robots) {
+            if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 52) {
+              other.heat = Math.max(6, other.heat - ctx.dt * 20);
+            }
+          }
+          bot.heat = Math.max(8, bot.heat - ctx.dt * 12);
+        } else {
+          stepAnim(bot, ctx.dt, 5);
+        }
+        return;
       }
-      return;
     }
 
     bot.statusText = '煙突を鳴らしながら広場を巡回中';

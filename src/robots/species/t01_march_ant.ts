@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, updateFacingSmooth, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const t01MarchAnt: SpeciesDefinition = {
@@ -23,12 +23,12 @@ export const t01MarchAnt: SpeciesDefinition = {
     if (bot.carrierId) return;
     if (handleCommonNeeds(bot, this.baseSpeed, this.habitat, ctx)) return;
 
-    // Follow an older/lower-id march ant nearby to form an orderly single-file column
     const leader = ctx.findNearestRobot(
       bot.id,
       bot.x,
       bot.y,
       (other) =>
+        !isTargetIgnored(bot, other.id) &&
         other.speciesId === 't01_march_ant' &&
         other.carrierId === null &&
         other.sleepTimer <= 0 &&
@@ -40,39 +40,51 @@ export const t01MarchAnt: SpeciesDefinition = {
       const trailX = leader.x - leader.facing * 13;
       const trailY = leader.y + ((bot.id.charCodeAt(bot.id.length - 1) % 3) - 1) * 3;
       bot.statusText = '仲間の後ろに並んで行進中';
-      moveToward(bot, trailX, trailY, this.baseSpeed * 1.04, this.habitat, ctx, 5);
-      stepAnim(bot, ctx.dt, 8);
-      if (ctx.rng() < ctx.dt * 0.015) {
-        ctx.logDiary('石畳の目地に沿って、白い行進アリ機たちが規則正しい一列の隊列を作っている。', {
-          dedupeKey: 'ant_march',
-        });
+      const close = moveToward(bot, trailX, trailY, this.baseSpeed * 1.04, this.habitat, ctx, 7);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, leader.id, 10);
+      } else {
+        if (close) {
+          updateFacingSmooth(bot, leader.facing, ctx.dt);
+        }
+        stepAnim(bot, ctx.dt, 8);
+        if (ctx.rng() < ctx.dt * 0.015) {
+          ctx.logDiary('石畳の目地に沿って、白い行進アリ機たちが規則正しい一列の隊列を作っている。', {
+            dedupeKey: 'ant_march',
+          });
+        }
+        return;
       }
-      return;
     }
 
-    // Leader ant patrols between energy crystals / parts and the central Ancient Core
     const goalCrystal = ctx.findNearestObject(
       bot.x,
       bot.y,
-      (o) => o.kind === 'energy_crystal' || o.kind === 'player_crystal' || o.kind === 'ancient_part_gear',
+      (o) =>
+        !isTargetIgnored(bot, o.id) &&
+        (o.kind === 'energy_crystal' || o.kind === 'player_crystal' || o.kind === 'ancient_part_gear'),
       220
     );
     if (goalCrystal && bot.memory.headingToCore !== true) {
       bot.statusText = '隊列の先頭で資源を探索中';
-      const arrived = moveToward(bot, goalCrystal.x, goalCrystal.y, this.baseSpeed, this.habitat, ctx, 14);
-      stepAnim(bot, ctx.dt, 7.5);
-      if (arrived) {
-        bot.animFrame = 2;
-        bot.memory.headingToCore = true;
+      const arrived = moveToward(bot, goalCrystal.x, goalCrystal.y, this.baseSpeed, this.habitat, ctx, 16);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, goalCrystal.id, 14);
+      } else {
+        stepAnim(bot, ctx.dt, 7.5);
+        if (arrived) {
+          bot.animFrame = 2;
+          bot.memory.headingToCore = true;
+        }
+        return;
       }
-      return;
     }
 
     if (bot.memory.headingToCore === true) {
       bot.statusText = '古代コアへ調査経路を伝達中';
       const arrived = moveToward(bot, 480, 304, this.baseSpeed, this.habitat, ctx, 28);
       stepAnim(bot, ctx.dt, 7.5);
-      if (arrived) {
+      if (arrived || bot.memory.unreachable === true) {
         bot.memory.headingToCore = false;
       }
       return;

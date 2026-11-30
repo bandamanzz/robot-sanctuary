@@ -25,7 +25,12 @@ export type WeatherEvent =
   | 'meteor_shower'
   | 'magnetic_storm'
   | 'high_water'
-  | 'part_fall';
+  | 'part_fall'
+  | 'aurora_night'
+  | 'pollen_wind'
+  | 'solar_halo'
+  | 'ancient_resonance'
+  | 'crystal_bloom';
 
 export type ToolMode = 'observe' | 'sluice' | 'crystal' | 'part';
 
@@ -41,7 +46,8 @@ export type WorldObjectKind =
   | 'glow_herb'
   | 'relic_astral'
   | 'relic_harmonic'
-  | 'relic_primordial';
+  | 'relic_primordial'
+  | 'relic_phoenix';
 
 export interface WorldObject {
   id: string;
@@ -144,6 +150,13 @@ export interface SimulationContext {
   readonly robots: RobotInstance[];
   readonly objects: WorldObject[];
   isWalkableFor: (x: number, y: number, habitat: HabitatType) => boolean;
+  findPathStep: (
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    habitat: HabitatType
+  ) => { x: number; y: number; reachable: boolean };
   getTileAtPixel: (x: number, y: number) => TileKind;
   setMossAtPixel: (x: number, y: number) => boolean;
   trimMossAtPixel: (x: number, y: number) => boolean;

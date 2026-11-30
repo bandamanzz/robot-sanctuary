@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m05MendWrench: SpeciesDefinition = {
@@ -22,12 +22,12 @@ export const m05MendWrench: SpeciesDefinition = {
   updateBehavior(bot, ctx) {
     if (handleCommonNeeds(bot, this.baseSpeed, this.habitat, ctx)) return;
 
-    // 1. Prioritize repairing aged or overheated fellow robots
     const patient = ctx.findNearestRobot(
       bot.id,
       bot.x,
       bot.y,
       (other) =>
+        !isTargetIgnored(bot, other.id) &&
         other.speciesId !== 'm05_mend_wrench' &&
         (other.ageDays > other.maxAgeDays * 0.52 || other.heat > 55),
       190
@@ -35,58 +35,79 @@ export const m05MendWrench: SpeciesDefinition = {
 
     if (patient && bot.actionTimer <= 0) {
       bot.statusText = `${patient.uid} の外装と関節を修理点検中`;
-      const near = moveToward(bot, patient.x, patient.y, this.baseSpeed * 1.1, 'land', ctx, 20);
-      if (near) {
-        bot.animFrame = 2;
-        patient.ageDays = Math.max(0, patient.ageDays - 4.5);
-        patient.heat = Math.max(10, patient.heat - 25);
-        patient.energy = Math.min(100, patient.energy + 15);
-        bot.actionTimer = 9;
-        ctx.emitEffect({
-          x: patient.x,
-          y: patient.y - 6,
-          kind: 'spark',
-          maxAge: 0.65,
-          radius: 12,
-          color: 'rgba(255, 224, 102, 0.85)',
-        });
-        ctx.logDiary(`巡回整備機が赤いスパナを器用に動かし、長年働いた ${patient.uid} の緩んだネジを丁寧に締め直した。`, {
-          dedupeKey: 'mend_repair',
-        });
+      const near = moveToward(bot, patient.x, patient.y, this.baseSpeed * 1.1, 'land', ctx, 24);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, patient.id, 12);
       } else {
-        stepAnim(bot, ctx.dt, 5.5);
+        if (near || Math.hypot(patient.x - bot.x, patient.y - bot.y) <= 30) {
+          bot.animFrame = 2;
+          patient.ageDays = Math.max(0, patient.ageDays - 4.5);
+          patient.heat = Math.max(10, patient.heat - 25);
+          patient.energy = Math.min(100, patient.energy + 15);
+          bot.actionTimer = 9;
+          ctx.emitEffect({
+            x: patient.x,
+            y: patient.y - 6,
+            kind: 'spark',
+            maxAge: 0.65,
+            radius: 12,
+            color: 'rgba(255, 224, 102, 0.85)',
+          });
+          ctx.logDiary(`巡回整備機が赤いスパナを器用に動かし、長年働いた ${patient.uid} の緩んだネジを丁寧に締め直した。`, {
+            dedupeKey: 'mend_repair',
+          });
+        } else {
+          stepAnim(bot, ctx.dt, 5.5);
+        }
+        return;
       }
-      return;
     }
 
-    // 2. Check for ancient_part_gear to assemble a fresh foundational tiny bot!
-    const gear = ctx.findNearestObject(bot.x, bot.y, (o) => o.kind === 'ancient_part_gear', 180);
-    if (gear && ctx.robots.length < 46) {
+    const gear = ctx.findNearestObject(
+      bot.x,
+      bot.y,
+      (o) => !isTargetIgnored(bot, o.id) && o.kind === 'ancient_part_gear',
+      180
+    );
+    if (gear && ctx.robots.length < 52) {
       bot.statusText = '古代の歯車パーツから次世代機を組み上げ中';
-      const near = moveToward(bot, gear.x, gear.y, this.baseSpeed, 'land', ctx, 14);
-      if (near) {
-        bot.animFrame = 2;
-        ctx.removeObject(gear.id);
-        const tinyPool = ['t01_march_ant', 't04_crumb_sweeper', 't05_spring_flea', 't06_pill_roller', 't08_spark_mite'];
-        const chosen = tinyPool[Math.floor(ctx.rng() * tinyPool.length)];
-        const baby = ctx.spawnRobot(chosen, gear.x, gear.y);
-        if (baby) {
-          ctx.emitEffect({
-            x: gear.x,
-            y: gear.y,
-            kind: 'pulse_cyan',
-            maxAge: 0.9,
-            radius: 22,
-            color: 'rgba(170, 240, 255, 0.75)',
-          });
-          ctx.logDiary(`巡回整備機が拾い集めた歯車パーツを組み上げ、新しい小型機（${baby.uid}）が元気よく動き出した。`, {
-            dedupeKey: 'mend_assemble',
-          });
-        }
+      const near = moveToward(bot, gear.x, gear.y, this.baseSpeed, 'land', ctx, 16);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, gear.id, 14);
       } else {
-        stepAnim(bot, ctx.dt, 5);
+        if (near) {
+          bot.animFrame = 2;
+          ctx.removeObject(gear.id);
+          const tinyPool = [
+            't01_march_ant',
+            't04_crumb_sweeper',
+            't05_spring_flea',
+            't06_pill_roller',
+            't08_spark_mite',
+            't11_prism_snail',
+            't12_leaf_glider',
+            't13_magnet_twins',
+          ];
+          const chosen = tinyPool[Math.floor(ctx.rng() * tinyPool.length)];
+          const baby = ctx.spawnRobot(chosen, gear.x, gear.y);
+          if (baby) {
+            ctx.emitEffect({
+              x: gear.x,
+              y: gear.y,
+              kind: 'pulse_cyan',
+              maxAge: 0.9,
+              radius: 22,
+              color: 'rgba(170, 240, 255, 0.75)',
+            });
+            ctx.logDiary(`巡回整備機が拾い集めた歯車パーツを組み上げ、新しい小型機（${baby.uid}）が元気よく動き出した。`, {
+              dedupeKey: 'mend_assemble',
+            });
+          }
+        } else {
+          stepAnim(bot, ctx.dt, 5);
+        }
+        return;
       }
-      return;
     }
 
     bot.actionTimer = Math.max(0, bot.actionTimer - ctx.dt);

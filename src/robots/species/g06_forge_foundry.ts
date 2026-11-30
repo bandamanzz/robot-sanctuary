@@ -1,4 +1,4 @@
-import { moveToward, stepAnim, wander } from '../helpers';
+import { canTraverse, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const g06ForgeFoundry: SpeciesDefinition = {
@@ -13,7 +13,7 @@ export const g06ForgeFoundry: SpeciesDefinition = {
   frameHeight: 40,
   shadowRx: 18,
   shadowRy: 6,
-  baseSpeed: 12,
+  baseSpeed: 13,
   maxAgeDays: [45, 68],
   nightGlowColor: 'rgba(255, 168, 72, 0.86)',
   description:
@@ -26,14 +26,18 @@ export const g06ForgeFoundry: SpeciesDefinition = {
     const scrap = ctx.findNearestObject(
       bot.x,
       bot.y,
-      (o) => o.kind === 'ancient_part_gear' || o.kind === 'ancient_part_stone',
-      220
+      (o) =>
+        !isTargetIgnored(bot, o.id) &&
+        (o.kind === 'ancient_part_gear' || o.kind === 'ancient_part_stone'),
+      240
     );
 
-    if (scrap && ctx.robots.length < 48) {
-      bot.statusText = '落ちている古代パーツを回収しに前進中';
-      const near = moveToward(bot, scrap.x, scrap.y, this.baseSpeed * 1.08, 'land', ctx, 18);
-      if (near) {
+    if (scrap && ctx.robots.length < 54) {
+      bot.statusText = '石橋を渡って古代パーツを回収しに前進中';
+      const near = moveToward(bot, scrap.x, scrap.y, this.baseSpeed * 1.08, 'land', ctx, 20);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, scrap.id, 16);
+      } else if (near) {
         bot.animFrame = 2;
         ctx.removeObject(scrap.id);
         const craftPool = [
@@ -41,11 +45,17 @@ export const g06ForgeFoundry: SpeciesDefinition = {
           'm02_cairn_builder',
           'm05_mend_wrench',
           'm11_chimney_cooler',
+          'm15_sand_hourglass',
+          'm17_alchemy_pot',
           't01_march_ant',
           't04_crumb_sweeper',
+          't11_prism_snail',
         ];
         const chosen = craftPool[Math.floor(ctx.rng() * craftPool.length)];
-        const minted = ctx.spawnRobot(chosen, bot.x + bot.facing * 16, bot.y + 6);
+        const candX = bot.x + bot.facing * 14;
+        const candY = bot.y + 4;
+        const [sx, sy] = canTraverse(candX, candY, 'land', ctx) ? [candX, candY] : [bot.x, bot.y];
+        const minted = ctx.spawnRobot(chosen, sx, sy);
         if (minted) {
           ctx.emitEffect({
             x: bot.x,
@@ -59,10 +69,11 @@ export const g06ForgeFoundry: SpeciesDefinition = {
             dedupeKey: 'forge_mint',
           });
         }
+        return;
       } else {
         stepAnim(bot, ctx.dt, 2.5);
+        return;
       }
-      return;
     }
 
     bot.statusText = '温かい精錬炉を鳴らしながら広場を巡回中';

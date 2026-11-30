@@ -28,10 +28,11 @@ export const g05ReefWhale: SpeciesDefinition = {
         bot.x,
         bot.y,
         (t) => t === 'basin_water' || t === 'canal_water',
-        28
+        55
       );
       if (basin) {
-        moveToward(bot, basin.x, basin.y, this.baseSpeed * 1.1, 'amphibious', ctx, 8);
+        bot.statusText = '満ちている水盆へ向かって移動中';
+        moveToward(bot, basin.x, basin.y, this.baseSpeed * 1.15, 'amphibious', ctx, 8);
       }
       return;
     }

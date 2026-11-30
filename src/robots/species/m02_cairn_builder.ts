@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m02CairnBuilder: SpeciesDefinition = {
@@ -25,26 +25,30 @@ export const m02CairnBuilder: SpeciesDefinition = {
     const hasStone = bot.memory.carryingStone === true;
 
     if (!hasStone) {
-      // Look for loose ancient_part_stone or ancient_part_gear, or quarry from dry stone after cooldown
       const part = ctx.findNearestObject(
         bot.x,
         bot.y,
-        (o) => o.kind === 'ancient_part_stone' || o.kind === 'ancient_part_gear',
+        (o) =>
+          !isTargetIgnored(bot, o.id) &&
+          (o.kind === 'ancient_part_stone' || o.kind === 'ancient_part_gear'),
         200
       );
       if (part) {
         bot.statusText = '建築用の石材パーツへ接近中';
-        const near = moveToward(bot, part.x, part.y, this.baseSpeed * 1.05, this.habitat, ctx, 12);
-        stepAnim(bot, ctx.dt, 5.5);
-        if (near) {
-          ctx.removeObject(part.id);
-          bot.memory.carryingStone = true;
-          bot.animFrame = 2;
+        const near = moveToward(bot, part.x, part.y, this.baseSpeed * 1.05, this.habitat, ctx, 14);
+        if (bot.memory.unreachable === true) {
+          ignoreTargetTemporarily(bot, part.id, 14);
+        } else {
+          stepAnim(bot, ctx.dt, 5.5);
+          if (near) {
+            ctx.removeObject(part.id);
+            bot.memory.carryingStone = true;
+            bot.animFrame = 2;
+          }
+          return;
         }
-        return;
       }
 
-      // Gather small pebble naturally every ~20s
       bot.actionTimer -= ctx.dt;
       if (bot.actionTimer <= 0) {
         bot.memory.carryingStone = true;
@@ -58,45 +62,47 @@ export const m02CairnBuilder: SpeciesDefinition = {
       return;
     }
 
-    // Carrying stone: find an incomplete stone_tower (stage < 3) or start a new cairn!
     bot.animFrame = 2;
     const unfinished = ctx.findNearestObject(
       bot.x,
       bot.y,
-      (o) => o.kind === 'stone_tower' && o.stage < 3,
+      (o) => !isTargetIgnored(bot, o.id) && o.kind === 'stone_tower' && o.stage < 3,
       190
     );
 
     if (unfinished) {
       bot.statusText = '仲間の石塔へ石材を積み増し中';
-      const near = moveToward(bot, unfinished.x, unfinished.y, this.baseSpeed * 0.9, this.habitat, ctx, 15);
-      if (near) {
-        unfinished.stage = Math.min(3, unfinished.stage + 1);
-        unfinished.ttl = 210;
-        bot.memory.carryingStone = false;
-        ctx.emitEffect({
-          x: unfinished.x,
-          y: unfinished.y - 6,
-          kind: 'spark',
-          maxAge: 0.6,
-          radius: 9,
-          color: 'rgba(255, 220, 120, 0.7)',
-        });
-        if (unfinished.stage === 3) {
-          ctx.logDiary('水路のほとりで石積み建築機たちが協力し、見事な小さな石塔を組み上げたようだ。', {
-            dedupeKey: 'cairn_built',
+      const near = moveToward(bot, unfinished.x, unfinished.y, this.baseSpeed * 0.9, this.habitat, ctx, 16);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, unfinished.id, 14);
+      } else {
+        if (near) {
+          unfinished.stage = Math.min(3, unfinished.stage + 1);
+          unfinished.ttl = 210;
+          bot.memory.carryingStone = false;
+          ctx.emitEffect({
+            x: unfinished.x,
+            y: unfinished.y - 6,
+            kind: 'spark',
+            maxAge: 0.6,
+            radius: 9,
+            color: 'rgba(255, 220, 120, 0.7)',
           });
+          if (unfinished.stage === 3) {
+            ctx.logDiary('水路のほとりで石積み建築機たちが協力し、見事な小さな石塔を組み上げたようだ。', {
+              dedupeKey: 'cairn_built',
+            });
+          }
         }
+        return;
       }
-      return;
     }
 
-    // Cap total stone towers on map to keep courtyard tidy
     const towerCount = ctx.objects.filter((o) => o.kind === 'stone_tower').length;
     if (towerCount < 8 && ctx.getTileAtPixel(bot.x, bot.y) === 'stone') {
       ctx.spawnObject({
         kind: 'stone_tower',
-        x: bot.x + bot.facing * 10,
+        x: bot.x,
         y: bot.y,
         energy: 30,
         stage: 1,

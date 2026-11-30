@@ -17,13 +17,14 @@ export const WEATHER_LABELS: Record<WeatherEvent, string> = {
   magnetic_storm: '磁気嵐',
   high_water: '古代水門の増水',
   part_fall: '謎のパーツ落下',
+  aurora_night: '極光オーロラ',
+  pollen_wind: '胞子と花びらの風',
+  solar_halo: '日輪の光環',
+  ancient_resonance: '古代コアの大共鳴',
+  crystal_bloom: '結晶脈の開花',
 };
 
 export function getTimePhase(dayProgress: number): TimePhase {
-  // 0.00 - 0.16: dawn (朝明け)
-  // 0.16 - 0.62: day (昼)
-  // 0.62 - 0.76: dusk (夕方)
-  // 0.76 - 1.00: night (夜)
   if (dayProgress < 0.16) return 'dawn';
   if (dayProgress < 0.62) return 'day';
   if (dayProgress < 0.76) return 'dusk';
@@ -31,24 +32,19 @@ export function getTimePhase(dayProgress: number): TimePhase {
 }
 
 export function getAmbientTint(dayProgress: number): { color: string; darkness: number } {
-  // Smooth continuous interpolation so transitions never snap abruptly
   if (dayProgress < 0.16) {
-    // Dawn: cool pre-dawn blue fading into warm morning rose-amber
     const t = dayProgress / 0.16;
     const alpha = 0.28 * (1 - t) + 0.06 * t;
     return { color: `rgba(28, 36, 54, ${alpha.toFixed(3)})`, darkness: 1 - t * 0.85 };
   }
   if (dayProgress < 0.62) {
-    // Clear calm daylight (zero tint so slate & warm robots show purest contrast)
     return { color: 'rgba(0, 0, 0, 0)', darkness: 0 };
   }
   if (dayProgress < 0.76) {
-    // Dusk: gentle twilight slate-amber
     const t = (dayProgress - 0.62) / 0.14;
     const alpha = 0.24 * t;
     return { color: `rgba(32, 26, 44, ${alpha.toFixed(3)})`, darkness: t * 0.65 };
   }
-  // Night: serene deep slate-indigo (kept moderate so terrain stays legible while robot cores glow)
   const nightWave = Math.sin(((dayProgress - 0.76) / 0.24) * Math.PI);
   const alpha = 0.24 + 0.11 * nightWave;
   return { color: `rgba(9, 16, 28, ${alpha.toFixed(3)})`, darkness: 0.75 + 0.25 * nightWave };
@@ -59,44 +55,86 @@ export function rollNextWeather(
   rng: () => number
 ): { weather: WeatherEvent; durationSec: number; diaryNote: string } {
   const r = rng();
-  if (currentPhase === 'night' && r < 0.28) {
+
+  // Night / Dawn celestial events
+  if ((currentPhase === 'night' || currentPhase === 'dusk') && r < 0.18) {
     return {
       weather: 'meteor_shower',
       durationSec: 28 + rng() * 14,
       diaryNote: '夜空を幾筋もの流星が横切り、静かな水面に光の尾が映り込んでいる。',
     };
   }
-  if (r < 0.44) {
+  if ((currentPhase === 'night' || currentPhase === 'dawn') && r >= 0.18 && r < 0.34) {
+    return {
+      weather: 'aurora_night',
+      durationSec: 30 + rng() * 14,
+      diaryNote: '天頂に翡翠色と薔薇色の極光オーロラがゆらめき、箱庭を幻想的な帳が包んでいる。',
+    };
+  }
+
+  // Daytime solar halo
+  if (currentPhase === 'day' && r < 0.16) {
+    return {
+      weather: 'solar_halo',
+      durationSec: 26 + rng() * 12,
+      diaryNote: '空高くに眩い日輪の光環が現れ、石畳の広場に温かな金色の陽光が降り注いでいる。',
+    };
+  }
+
+  // General rich environmental events
+  const g = rng();
+  if (g < 0.18) {
     return {
       weather: 'rain',
-      durationSec: 28 + rng() * 18,
+      durationSec: 28 + rng() * 16,
       diaryNote: '石畳を濡らす静かなにわか雨が降り始めた。機体たちの熱がすっと和らいでいく。',
     };
   }
-  if (r < 0.62) {
+  if (g < 0.32) {
+    return {
+      weather: 'pollen_wind',
+      durationSec: 26 + rng() * 14,
+      diaryNote: 'どこからか暖かな春風のような気流が吹き込み、淡く光る胞子と花びらが箱庭を舞い始めた。',
+    };
+  }
+  if (g < 0.45) {
     return {
       weather: 'fog',
-      durationSec: 26 + rng() * 16,
+      durationSec: 26 + rng() * 14,
       diaryNote: '水路の奥から乳白色の深い霧が立ち込め、箱庭の輪郭が柔らかく霞んでいる。',
     };
   }
-  if (r < 0.78) {
+  if (g < 0.58) {
     return {
       weather: 'magnetic_storm',
-      durationSec: 22 + rng() * 12,
+      durationSec: 24 + rng() * 12,
       diaryNote: '微弱な磁気嵐が遺跡を通り抜け、すべての機体のアンテナが一斉に瞬き始めた。',
     };
   }
-  if (r < 0.90) {
+  if (g < 0.70) {
+    return {
+      weather: 'ancient_resonance',
+      durationSec: 24 + rng() * 10,
+      diaryNote: '中央の古代コアが深く澄んだ音色で共鳴を始め、同心円状のエネルギー波が回廊へ広がっていく。',
+    };
+  }
+  if (g < 0.82) {
+    return {
+      weather: 'crystal_bloom',
+      durationSec: 22 + rng() * 10,
+      diaryNote: '遺跡の地脈が活性化し、石畳の隙間からいくつもの透き通ったエネルギー結晶が芽吹くように隆起した！',
+    };
+  }
+  if (g < 0.92) {
     return {
       weather: 'high_water',
-      durationSec: 26 + rng() * 14,
+      durationSec: 26 + rng() * 12,
       diaryNote: '地下水脈が満ちて古代水門から水があふれ、乾いていた水路にも一時的な流れが生まれた。',
     };
   }
   return {
     weather: 'part_fall',
-    durationSec: 16 + rng() * 8,
+    durationSec: 18 + rng() * 8,
     diaryNote: '遺跡の上空から乾いた音を立てて、古びた歯車や石材パーツがいくつか舞い落ちてきた。',
   };
 }

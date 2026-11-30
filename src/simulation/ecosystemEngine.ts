@@ -304,7 +304,40 @@ export class EcosystemEngine {
     return obj;
   }
 
+  private coreInvokeCooldown = 0;
+
   // Player Interventions
+  public playerInvokeAncientCoreAt(worldX: number, worldY: number, hitRadius = 26): boolean {
+    if (Math.hypot(worldX - 480, worldY - 304) > Math.max(26, hitRadius)) {
+      return false;
+    }
+    if (this.coreInvokeCooldown > 0) {
+      return true;
+    }
+    this.coreInvokeCooldown = 10;
+    const next = rollNextWeather(this.timePhase, this.rng);
+    this.weather = next.weather;
+    this.weatherTimer = next.durationSec;
+    this.map.setHighWaterOverride(this.weather === 'high_water');
+    this.applyWeatherOnsetEffects();
+
+    this.effects.push({
+      x: 480,
+      y: 304,
+      kind: 'star_ring',
+      age: 0,
+      maxAge: 1.3,
+      radius: 58,
+      color: 'rgba(155, 234, 250, 0.85)',
+    });
+    this.audio.playInterventionTone('crystal');
+    this.logDiaryInternal(
+      `中央の古代コアにそっと触れると淡い波動が空へ昇った。${next.diaryNote}`,
+      { dedupeKey: `core_invoke_${this.weather}`, cooldownSec: 4 }
+    );
+    return true;
+  }
+
   public playerToggleSluiceAt(worldX: number, worldY: number, hitRadius = 34): boolean {
     const gate = this.map.findSluiceNearPixel(worldX, worldY, Math.max(34, hitRadius));
     if (!gate) return false;
@@ -444,8 +477,67 @@ export class EcosystemEngine {
     }
   }
 
+  private applyWeatherOnsetEffects(): void {
+    if (this.weather === 'rain' && this.map.mossRatio < 0.30) {
+      this.map.growRandomMoss(this.rng, 2);
+    }
+    if (this.weather === 'part_fall') {
+      for (let i = 0; i < 3; i++) {
+        const pt = this.findSpawnPointForHabitat('land');
+        this.spawnObjectInternal({
+          kind: i % 2 === 0 ? 'ancient_part_gear' : 'ancient_part_stone',
+          x: pt.x,
+          y: pt.y,
+          energy: 35,
+          stage: 1,
+          ttl: 200,
+        });
+      }
+    }
+    if (this.weather === 'crystal_bloom') {
+      for (let i = 0; i < 3; i++) {
+        const pt = this.findSpawnPointForHabitat('land');
+        this.spawnObjectInternal({
+          kind: 'energy_crystal',
+          x: pt.x,
+          y: pt.y,
+          energy: 110,
+          stage: 2,
+          ttl: 210,
+        });
+      }
+    }
+    if (this.weather === 'pollen_wind') {
+      if (this.map.mossRatio < 0.30) this.map.growRandomMoss(this.rng, 2);
+      for (let i = 0; i < 2; i++) {
+        const pt = this.findSpawnPointForHabitat('land');
+        this.spawnObjectInternal({
+          kind: 'glow_herb',
+          x: pt.x,
+          y: pt.y,
+          energy: 50,
+          stage: 1,
+          ttl: 160,
+        });
+      }
+    }
+    if (this.weather === 'solar_halo') {
+      this.spawnObjectInternal({
+        kind: 'energy_crystal',
+        x: 480 + (this.rng() - 0.5) * 90,
+        y: 304 + (this.rng() - 0.5) * 70,
+        energy: 120,
+        stage: 3,
+        ttl: 200,
+      });
+    }
+  }
+
   private stepSub(dt: number): void {
     this.diary.tickCooldowns(dt);
+    if (this.coreInvokeCooldown > 0) {
+      this.coreInvokeCooldown = Math.max(0, this.coreInvokeCooldown - dt);
+    }
 
     // 1. Advance Day & Time-of-Day clock
     this.dayProgress += dt / DAY_DURATION_SEC;
@@ -461,7 +553,7 @@ export class EcosystemEngine {
     if (this.weatherTimer <= 0) {
       if (this.weather !== 'clear') {
         this.weather = 'clear';
-        this.weatherTimer = 26 + this.rng() * 18;
+        this.weatherTimer = 22 + this.rng() * 14;
         this.map.setHighWaterOverride(false);
       } else {
         const next = rollNextWeather(this.timePhase, this.rng);
@@ -469,23 +561,28 @@ export class EcosystemEngine {
         this.weatherTimer = next.durationSec;
         this.map.setHighWaterOverride(this.weather === 'high_water');
         this.logDiaryInternal(next.diaryNote, { dedupeKey: `weather_${this.weather}`, cooldownSec: 25 });
+        this.applyWeatherOnsetEffects();
+      }
+    }
 
-        if (this.weather === 'rain' && this.map.mossRatio < 0.30) {
-          this.map.growRandomMoss(this.rng, 2);
-        }
-        if (this.weather === 'part_fall') {
-          for (let i = 0; i < 3; i++) {
-            const pt = this.findSpawnPointForHabitat('land');
-            this.spawnObjectInternal({
-              kind: i % 2 === 0 ? 'ancient_part_gear' : 'ancient_part_stone',
-              x: pt.x,
-              y: pt.y,
-              energy: 35,
-              stage: 1,
-              ttl: 200,
-            });
-          }
-        }
+    // Ancient Core Resonance continuous wave pulse
+    if (this.weather === 'ancient_resonance' && this.rng() < dt * 0.8) {
+      this.effects.push({
+        x: 480,
+        y: 304,
+        kind: 'pulse_cyan',
+        age: 0,
+        maxAge: 1.4,
+        radius: 64,
+        color: 'rgba(150, 232, 248, 0.55)',
+      });
+    }
+
+    // Gather active pontoon ferry positions once per sub-step for BFS bridge pathfinding
+    const activePontoons: Array<{ x: number; y: number }> = [];
+    for (const b of this.robots) {
+      if (b.speciesId === 'm10_bridge_pontoon' && b.memory.ferrying === true) {
+        activePontoons.push({ x: b.x, y: b.y });
       }
     }
 
@@ -503,6 +600,7 @@ export class EcosystemEngine {
       robots: this.robots,
       objects: this.objects,
       isWalkableFor: (x, y, hab) => this.map.isWalkableFor(x, y, hab),
+      findPathStep: (fx, fy, tx, ty, hab) => this.map.findPathStep(fx, fy, tx, ty, hab, activePontoons),
       getTileAtPixel: (x, y) => this.map.getTileAtPixel(x, y),
       setMossAtPixel: (x, y) => this.map.setMossAtPixel(x, y),
       trimMossAtPixel: (x, y) => this.map.trimMossAtPixel(x, y),
@@ -540,7 +638,7 @@ export class EcosystemEngine {
       },
       spawnRobot: (speciesId, x, y) => this.spawnRobotAt(speciesId, x, y),
       emitEffect: (fx) => {
-        if (this.effects.length < 90) {
+        if (this.effects.length < 95) {
           this.effects.push({ ...fx, age: 0 });
         }
       },
@@ -570,6 +668,9 @@ export class EcosystemEngine {
       if (typeof bot.memory.rideCooldown === 'number' && bot.memory.rideCooldown > 0) {
         bot.memory.rideCooldown -= dt;
       }
+      if (typeof bot.memory.ignoredTimer === 'number' && bot.memory.ignoredTimer > 0) {
+        bot.memory.ignoredTimer -= dt;
+      }
 
       // Magnetic storm synchronous antenna blink
       if (this.weather === 'magnetic_storm' && Math.floor(this.dayProgress * 240) % 5 === 0) {
@@ -587,10 +688,14 @@ export class EcosystemEngine {
         }
       }
 
-      // Baseline metabolism (energy drain + gentle solar/aura trickle + heat)
+      // Baseline metabolism + rich weather bonuses
       const drainRate = sp.tier === 'tiny' ? 0.65 : sp.tier === 'medium' ? 0.55 : sp.tier === 'large' ? 0.28 : 0.1;
-      const solarBonus = this.timePhase === 'day' ? 0.36 : this.timePhase === 'dawn' ? 0.2 : 0;
-      bot.energy = Math.max(0, Math.min(100, bot.energy - (drainRate - solarBonus) * dt));
+      let envBonus = this.timePhase === 'day' ? 0.36 : this.timePhase === 'dawn' ? 0.2 : 0;
+      if (this.weather === 'solar_halo') envBonus += 0.95;
+      else if (this.weather === 'aurora_night' || this.weather === 'ancient_resonance') envBonus += 0.55;
+      else if (this.weather === 'pollen_wind') envBonus += 0.35;
+
+      bot.energy = Math.max(0, Math.min(100, bot.energy - (drainRate - envBonus) * dt));
 
       const coolFactor = this.weather === 'rain' ? -2.8 : this.timePhase === 'night' ? -0.8 : 0.55;
       bot.heat = Math.max(4, Math.min(100, bot.heat + coolFactor * dt));
@@ -599,9 +704,7 @@ export class EcosystemEngine {
       for (const o of this.objects) {
         if (
           o.kind === 'glow_herb' ||
-          o.kind === 'relic_astral' ||
-          o.kind === 'relic_harmonic' ||
-          o.kind === 'relic_primordial' ||
+          o.kind.startsWith('relic_') ||
           o.kind === 'player_crystal'
         ) {
           const d = Math.hypot(o.x - bot.x, o.y - bot.y);
@@ -637,6 +740,49 @@ export class EcosystemEngine {
       // Keep coordinates safely clamped within world bounds
       bot.x = Math.max(14, Math.min(WORLD_WIDTH - 14, bot.x));
       bot.y = Math.max(14, Math.min(WORLD_HEIGHT - 14, bot.y));
+
+      // Automatic Stuck-Bot Watchdog: unstick any robot unintentionally stalled against corners/banks
+      const intentionallyStill =
+        bot.sleepTimer > 0 ||
+        bot.carrierId !== null ||
+        bot.animFrame === 3 ||
+        bot.memory.ferrying === true ||
+        (bot.speciesId === 'm04_canal_wheel' && this.map.isWaterKind(this.map.getTileAtPixel(bot.x, bot.y))) ||
+        (bot.speciesId === 'm06_prism_basker' && this.timePhase === 'day') ||
+        (bot.speciesId === 'g11_labyrinth_sphinx' && (typeof bot.memory.guardTimer === 'number' ? bot.memory.guardTimer : 0) > 0) ||
+        (bot.speciesId === 't10_echo_cricket' && (this.timePhase === 'dusk' || this.timePhase === 'night'));
+
+      if (!intentionallyStill) {
+        const wTimer = (typeof bot.memory.watchTimer === 'number' ? bot.memory.watchTimer : 2.6) - dt;
+        if (wTimer <= 0) {
+          const lastX = typeof bot.memory.watchX === 'number' ? bot.memory.watchX : -999;
+          const lastY = typeof bot.memory.watchY === 'number' ? bot.memory.watchY : -999;
+          if (Math.hypot(bot.x - lastX, bot.y - lastY) < 3.0) {
+            bot.targetX = null;
+            bot.targetY = null;
+            bot.memory.wpTimer = 0;
+            bot.memory.unreachable = true;
+            // Nudge onto nearest walkable tile center if grazing a blocked border
+            if (!this.map.isWalkableFor(bot.x, bot.y, sp.habitat) && sp.habitat !== 'hover') {
+              const safe = this.map.findNearestTile(
+                bot.x,
+                bot.y,
+                (k) => (sp.habitat === 'water' ? this.map.isWaterKind(k) : !this.map.isWaterKind(k) && k !== 'pillar' && k !== 'sluice_closed'),
+                5
+              );
+              if (safe) {
+                bot.x = safe.x;
+                bot.y = safe.y;
+              }
+            }
+          }
+          bot.memory.watchX = bot.x;
+          bot.memory.watchY = bot.y;
+          bot.memory.watchTimer = 2.6;
+        } else {
+          bot.memory.watchTimer = wTimer;
+        }
+      }
 
       // End-of-lifespan dormancy & part recycling (foundational & large tiers)
       if ((bot.ageDays >= bot.maxAgeDays || bot.energy <= 0.1) && bot.stayRemaining === undefined) {
@@ -799,20 +945,20 @@ export class EcosystemEngine {
 
     const playerBoost = this.objects.some((o) => o.kind === 'player_crystal') ? 1.8 : 1.0;
 
-    // Natural reproduction up to comfortable equilibrium (~24 tiny, ~15 medium, ~4 large)
-    if (tinyCount < 24 && this.rng() < 0.42 * playerBoost) {
+    // Natural reproduction up to comfortable equilibrium (~26 tiny, ~17 medium, ~5 large)
+    if (tinyCount < 26 && this.rng() < 0.44 * playerBoost) {
       const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'tiny'));
       if (sp) this.spawnRobotNearHabitat(sp);
     }
 
-    if (mediumCount < 15 && this.rng() < 0.32 * playerBoost) {
+    if (mediumCount < 17 && this.rng() < 0.34 * playerBoost) {
       const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'medium'));
       if (sp) this.spawnRobotNearHabitat(sp);
     }
 
-    // Large Sovereigns emerge naturally when foundational ecosystem is healthy (tiny+medium >= 20)
-    const targetLargeMax = crystalCount >= 5 && tinyCount + mediumCount >= 24 ? 4 : 3;
-    if (largeCount < targetLargeMax && tinyCount + mediumCount >= 18 && this.rng() < 0.22 * playerBoost) {
+    // Large Sovereigns emerge naturally when foundational ecosystem is healthy
+    const targetLargeMax = crystalCount >= 5 && tinyCount + mediumCount >= 26 ? 5 : 4;
+    if (largeCount < targetLargeMax && tinyCount + mediumCount >= 18 && this.rng() < 0.24 * playerBoost) {
       const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'large'));
       if (sp) {
         const spawned = this.spawnRobotNearHabitat(sp);
@@ -839,7 +985,7 @@ export class EcosystemEngine {
     });
 
     for (const sp of phenomCandidates) {
-      if (this.rng() < 0.55) {
+      if (this.rng() < 0.58) {
         const bot = this.spawnRobotNearHabitat(sp);
         if (bot) {
           const reason = sp.id === 'p04_dawn_dewcatcher' ? '朝明けの薄明かり' : WEATHER_LABELS[this.weather];
@@ -852,7 +998,7 @@ export class EcosystemEngine {
     }
 
     // 2. True Legendary Species (Compound player environment + phenomenon + probability)
-    // Legendary #1: l01_astral_observer -> Max Water (all 3 sluice gates open / waterRatio >= 0.35) + Meteor Shower Night
+    // Legendary #1: l01_astral_observer -> Max Water (all 3 sluice gates open) + Meteor Shower Night
     if (
       SPECIES_MAP.has('l01_astral_observer') &&
       !this.robots.some((r) => r.speciesId === 'l01_astral_observer') &&
@@ -907,6 +1053,26 @@ export class EcosystemEngine {
           '【希少個体確認】永く穏やかに保たれた箱庭のにわか雨の中、花を冠した巨躯『苔むした原初の番人』が静かに歩み出た！',
           { isLegendary: true, speciesId: 'l03_primordial_warden' }
         );
+      }
+    }
+
+    // Legendary #4: l04_chrono_phoenix -> (4+ Stone Towers OR 2+ Relic Crystals) + (Aurora Night OR Solar Halo)
+    if (
+      SPECIES_MAP.has('l04_chrono_phoenix') &&
+      !this.robots.some((r) => r.speciesId === 'l04_chrono_phoenix') &&
+      (this.weather === 'aurora_night' || this.weather === 'solar_halo')
+    ) {
+      const towerCount = this.objects.filter((o) => o.kind === 'stone_tower').length;
+      const relicCount = this.objects.filter((o) => o.kind.startsWith('relic_')).length;
+      if ((towerCount >= 4 || relicCount >= 2) && this.rng() < 0.38) {
+        const bot = this.spawnRobotAt('l04_chrono_phoenix', 480, 250);
+        if (bot) {
+          this.audio.playLegendaryChime();
+          this.logDiaryInternal(
+            '【希少個体確認】輝く空の極光と石塔の祈りが重なり、紅蓮と黄金の翼『時詠みの不死鳥機』が天から舞い降りた！',
+            { isLegendary: true, speciesId: 'l04_chrono_phoenix' }
+          );
+        }
       }
     }
   }

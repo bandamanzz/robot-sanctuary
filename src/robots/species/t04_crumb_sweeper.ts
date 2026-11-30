@@ -1,4 +1,4 @@
-import { canTraverse, handleCommonNeeds, stepAnim } from '../helpers';
+import { canTraverse, handleCommonNeeds, stepAnim, updateFacingSmooth } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const t04CrumbSweeper: SpeciesDefinition = {
@@ -23,12 +23,11 @@ export const t04CrumbSweeper: SpeciesDefinition = {
     if (bot.carrierId) return;
     if (handleCommonNeeds(bot, this.baseSpeed, this.habitat, ctx)) return;
 
-    // Orthogonal grid-line sweeping motion (0=E, 1=S, 2=W, 3=N)
     let dir = typeof bot.memory.orthoDir === 'number' ? bot.memory.orthoDir : Math.floor(ctx.rng() * 4);
     bot.actionTimer -= ctx.dt;
     if (bot.actionTimer <= 0) {
       dir = (dir + (ctx.rng() < 0.5 ? 1 : 3)) % 4;
-      bot.actionTimer = 1.6 + ctx.rng() * 2.2;
+      bot.actionTimer = 1.8 + ctx.rng() * 2.2;
     }
 
     const dirs: Array<[number, number]> = [
@@ -44,12 +43,20 @@ export const t04CrumbSweeper: SpeciesDefinition = {
     if (canTraverse(nx, ny, 'land', ctx)) {
       bot.x = nx;
       bot.y = ny;
-      if (dx !== 0) bot.facing = dx > 0 ? 1 : -1;
+      if (dx !== 0) updateFacingSmooth(bot, dx, ctx.dt);
       bot.memory.orthoDir = dir;
       stepAnim(bot, ctx.dt, 9);
     } else {
-      bot.memory.orthoDir = (dir + 1) % 4;
-      bot.actionTimer = 1.4;
+      // Pick an open orthogonal direction so corners never trap the sweeper
+      for (const offset of [1, 3, 2]) {
+        const candDir = (dir + offset) % 4;
+        const [cdx, cdy] = dirs[candDir];
+        if (canTraverse(bot.x + cdx * 8, bot.y + cdy * 8, 'land', ctx)) {
+          bot.memory.orthoDir = candDir;
+          break;
+        }
+      }
+      bot.actionTimer = 1.5;
     }
 
     // Accumulate swept dust into recycled stone part occasionally

@@ -1,4 +1,4 @@
-import { moveToward, stepAnim, wander } from '../helpers';
+import { moveToward, stepAnim, updateFacingSmooth, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const t09DewTadpole: SpeciesDefinition = {
@@ -25,7 +25,7 @@ export const t09DewTadpole: SpeciesDefinition = {
         bot.x,
         bot.y,
         (t) => t === 'canal_water' || t === 'basin_water',
-        24
+        50
       );
       if (waterSpot) {
         moveToward(bot, waterSpot.x, waterSpot.y, this.baseSpeed, 'amphibious', ctx, 6);
@@ -36,29 +36,37 @@ export const t09DewTadpole: SpeciesDefinition = {
     bot.heat = Math.max(5, bot.heat - ctx.dt * 8);
     bot.energy = Math.min(100, bot.energy + ctx.dt * 1.4);
 
-    // Schooling cohesion with fellow tadpoles
     const peer = ctx.findNearestRobot(
       bot.id,
       bot.x,
       bot.y,
-      (other) => other.speciesId === 't09_dew_tadpole' && other.id < bot.id,
+      (other) => other.speciesId === 't09_dew_tadpole' && other.id < bot.id && ctx.isWalkableFor(other.x, other.y, 'water'),
       58
     );
 
     if (peer) {
       bot.statusText = '仲間と群れになって水路を遊泳中';
-      moveToward(bot, peer.x - peer.facing * 11, peer.y + 5, this.baseSpeed * 1.04, 'water', ctx, 6);
+      const close = moveToward(bot, peer.x - peer.facing * 12, peer.y + 4, this.baseSpeed * 1.04, 'water', ctx, 8);
+      if (close) {
+        updateFacingSmooth(bot, peer.facing, ctx.dt);
+      }
       stepAnim(bot, ctx.dt, 9);
       return;
     }
 
-    // Leader swims upstream toward open sluice gate or spring!
     const openGate = ctx.findNearestTile(bot.x, bot.y, (t) => t === 'sluice_open', 22);
-    if (openGate && Math.hypot(openGate.x - bot.x, openGate.y - bot.y) > 22 && ctx.rng() < 0.6) {
+    if (openGate && Math.hypot(openGate.x - bot.x, openGate.y - bot.y) > 24 && bot.memory.swimToGate === true) {
       bot.statusText = '開いた水門の上流へ向かって遡上中';
-      moveToward(bot, openGate.x, openGate.y + 16, this.baseSpeed, 'water', ctx, 18);
+      const arrived = moveToward(bot, openGate.x, openGate.y + 16, this.baseSpeed, 'water', ctx, 18);
+      if (arrived || bot.memory.unreachable === true) {
+        bot.memory.swimToGate = false;
+      }
       stepAnim(bot, ctx.dt, 9.5);
       return;
+    }
+
+    if (ctx.rng() < ctx.dt * 0.06) {
+      bot.memory.swimToGate = true;
     }
 
     bot.statusText = '尾ヒレを振って水盆をすいすい回遊中';

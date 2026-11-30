@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m03PulseCharger: SpeciesDefinition = {
@@ -20,7 +20,6 @@ export const m03PulseCharger: SpeciesDefinition = {
     '白磁のような鐘型ボディに真紅のコアと金色の誘導リングを備えた共生機。電力の減った他種族を見つけるとそっと寄り添い、温かな電磁パルスで充電を分け与える。',
   undiscoveredHint: 'エネルギーの減った機体が多いとき、白い鐘のような優しい機体が助けに現れるという。',
   updateBehavior(bot, ctx) {
-    // Chargers recharge faster from ambient daylight & crystals
     if (ctx.timePhase === 'day') {
       bot.energy = Math.min(100, bot.energy + ctx.dt * 2.8);
     }
@@ -30,39 +29,46 @@ export const m03PulseCharger: SpeciesDefinition = {
       bot.id,
       bot.x,
       bot.y,
-      (other) => other.speciesId !== 'm03_pulse_charger' && other.energy < 68,
+      (other) =>
+        !isTargetIgnored(bot, other.id) &&
+        other.speciesId !== 'm03_pulse_charger' &&
+        other.energy < 68,
       210
     );
 
     if (hungryTarget && bot.energy > 34) {
       bot.statusText = `${hungryTarget.uid} へ寄り添って給電中`;
-      const near = moveToward(bot, hungryTarget.x, hungryTarget.y, this.baseSpeed * 1.08, this.habitat, ctx, 22);
-      if (near) {
-        bot.animFrame = 2;
-        hungryTarget.energy = Math.min(100, hungryTarget.energy + ctx.dt * 22);
-        bot.energy = Math.max(25, bot.energy - ctx.dt * 4.5);
-        hungryTarget.emote = 'heart';
-        hungryTarget.emoteTimer = 0.6;
-
-        bot.actionTimer -= ctx.dt;
-        if (bot.actionTimer <= 0) {
-          bot.actionTimer = 1.1;
-          ctx.emitEffect({
-            x: bot.x,
-            y: bot.y - 4,
-            kind: 'pulse_gold',
-            maxAge: 0.85,
-            radius: 26,
-            color: 'rgba(255, 198, 74, 0.55)',
-          });
-          ctx.logDiary(`寄り添い給電機が疲れた機体（${hungryTarget.uid}）の隣に佇み、金色のリングから静かに電力を分け与えている。`, {
-            dedupeKey: 'pulse_charge',
-          });
-        }
+      const near = moveToward(bot, hungryTarget.x, hungryTarget.y, this.baseSpeed * 1.08, this.habitat, ctx, 26);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, hungryTarget.id, 12);
       } else {
-        stepAnim(bot, ctx.dt, 5);
+        if (near || Math.hypot(hungryTarget.x - bot.x, hungryTarget.y - bot.y) <= 34) {
+          bot.animFrame = 2;
+          hungryTarget.energy = Math.min(100, hungryTarget.energy + ctx.dt * 22);
+          bot.energy = Math.max(25, bot.energy - ctx.dt * 4.5);
+          hungryTarget.emote = 'heart';
+          hungryTarget.emoteTimer = 0.6;
+
+          bot.actionTimer -= ctx.dt;
+          if (bot.actionTimer <= 0) {
+            bot.actionTimer = 1.1;
+            ctx.emitEffect({
+              x: bot.x,
+              y: bot.y - 4,
+              kind: 'pulse_gold',
+              maxAge: 0.85,
+              radius: 28,
+              color: 'rgba(255, 198, 74, 0.55)',
+            });
+            ctx.logDiary(`寄り添い給電機が疲れた機体（${hungryTarget.uid}）の隣に佇み、金色のリングから静かに電力を分け与えている。`, {
+              dedupeKey: 'pulse_charge',
+            });
+          }
+        } else {
+          stepAnim(bot, ctx.dt, 5);
+        }
+        return;
       }
-      return;
     }
 
     bot.statusText = '困っている機体がいないか見回り中';

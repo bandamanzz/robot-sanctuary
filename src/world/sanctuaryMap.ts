@@ -25,6 +25,12 @@ export class SanctuaryMap {
   private cachedWaterRatio = 0.24;
   private cachedMossRatio = 0.16;
 
+  // Preallocated zero-GC BFS pathfinding buffers (60 * 38 = 2280 cells)
+  private bfsVisited = new Int32Array(WORLD_COLS * WORLD_ROWS);
+  private bfsParent = new Int16Array(WORLD_COLS * WORLD_ROWS);
+  private bfsQueue = new Int16Array(WORLD_COLS * WORLD_ROWS);
+  private bfsStamp = 1;
+
   constructor() {
     const total = this.cols * this.rows;
     this.baseTiles = new Array<TileKind>(total).fill('stone');
@@ -384,5 +390,223 @@ export class SanctuaryMap {
       }
     }
     this.recomputeMetrics();
+  }
+
+  public isTileWalkable(
+    tx: number,
+    ty: number,
+    habitat: HabitatType,
+    pontoonMask?: Set<number>
+  ): boolean {
+    if (tx < 1 || ty < 1 || tx >= this.cols - 1 || ty >= this.rows - 1) return false;
+    const kind = this.getTile(tx, ty);
+    if (kind === 'pillar' || kind === 'sluice_closed') {
+      return habitat === 'hover';
+    }
+    if (habitat === 'hover' || habitat === 'amphibious') return true;
+    if (habitat === 'water') return this.isWaterKind(kind);
+    if (!this.isWaterKind(kind)) return true;
+    return Boolean(pontoonMask && pontoonMask.has(this.idx(tx, ty)));
+  }
+
+  public hasClearLine(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    habitat: HabitatType,
+    pontoonMask?: Set<number>
+  ): boolean {
+    if (habitat === 'hover') return true;
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const steps = Math.max(2, Math.ceil(dist / 7));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const sx = x0 + (x1 - x0) * t;
+      const sy = y0 + (y1 - y0) * t;
+      const tx = Math.floor(sx / TILE_SIZE);
+      const ty = Math.floor(sy / TILE_SIZE);
+      if (!this.isTileWalkable(tx, ty, habitat, pontoonMask)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  public findPathStep(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    habitat: HabitatType,
+    pontoonCoords?: Array<{ x: number; y: number }>
+  ): { x: number; y: number; reachable: boolean } {
+    if (habitat === 'hover') {
+      return { x: toX, y: toY, reachable: true };
+    }
+
+    let pontoonMask: Set<number> | undefined;
+    if (habitat === 'land' && pontoonCoords && pontoonCoords.length > 0) {
+      pontoonMask = new Set<number>();
+      for (const p of pontoonCoords) {
+        const ptx = Math.floor(p.x / TILE_SIZE);
+        const pty = Math.floor(p.y / TILE_SIZE);
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (this.inBounds(ptx + dx, pty + dy)) {
+              pontoonMask.add(this.idx(ptx + dx, pty + dy));
+            }
+          }
+        }
+      }
+    }
+
+    // Fast path: straight unobstructed line!
+    if (this.hasClearLine(fromX, fromY, toX, toY, habitat, pontoonMask)) {
+      return { x: toX, y: toY, reachable: true };
+    }
+
+    let stx = Math.max(1, Math.min(this.cols - 2, Math.floor(fromX / TILE_SIZE)));
+    let sty = Math.max(1, Math.min(this.rows - 2, Math.floor(fromY / TILE_SIZE)));
+    let gtx = Math.max(1, Math.min(this.cols - 2, Math.floor(toX / TILE_SIZE)));
+    let gty = Math.max(1, Math.min(this.rows - 2, Math.floor(toY / TILE_SIZE)));
+
+    // If start tile is momentarily touching an edge, snap to nearest walkable neighbor
+    if (!this.isTileWalkable(stx, sty, habitat, pontoonMask)) {
+      let snapped = false;
+      for (let r = 1; r <= 2 && !snapped; r++) {
+        for (let dy = -r; dy <= r && !snapped; dy++) {
+          for (let dx = -r; dx <= r && !snapped; dx++) {
+            if (this.isTileWalkable(stx + dx, sty + dy, habitat, pontoonMask)) {
+              stx += dx;
+              sty += dy;
+              snapped = true;
+            }
+          }
+        }
+      }
+      if (!snapped) return { x: toX, y: toY, reachable: false };
+    }
+
+    // If goal tile is on water/pillar (e.g. cooling at canal bank or approaching shore-side bot), snap within 1 tile
+    if (!this.isTileWalkable(gtx, gty, habitat, pontoonMask)) {
+      let bestGx = -1;
+      let bestGy = -1;
+      let bestD = 999999;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = gtx + dx;
+          const ny = gty + dy;
+          if (this.isTileWalkable(nx, ny, habitat, pontoonMask)) {
+            const cx = (nx + 0.5) * TILE_SIZE;
+            const cy = (ny + 0.5) * TILE_SIZE;
+            const d = (cx - toX) * (cx - toX) + (cy - toY) * (cy - toY);
+            if (d < bestD) {
+              bestD = d;
+              bestGx = nx;
+              bestGy = ny;
+            }
+          }
+        }
+      }
+      if (bestGx < 0) {
+        // Target is deep inside an impassable area (>1 tile away from any walkable bank)
+        return { x: toX, y: toY, reachable: false };
+      }
+      gtx = bestGx;
+      gty = bestGy;
+    }
+
+    if (stx === gtx && sty === gty) {
+      return { x: (gtx + 0.5) * TILE_SIZE, y: (gty + 0.5) * TILE_SIZE, reachable: true };
+    }
+
+    this.bfsStamp += 1;
+    if (this.bfsStamp > 1_000_000_000) {
+      this.bfsVisited.fill(0);
+      this.bfsStamp = 1;
+    }
+    const stamp = this.bfsStamp;
+    const startIdx = this.idx(stx, sty);
+    const goalIdx = this.idx(gtx, gty);
+
+    let head = 0;
+    let tail = 0;
+    this.bfsQueue[tail++] = startIdx;
+    this.bfsVisited[startIdx] = stamp;
+    this.bfsParent[startIdx] = -1;
+
+    let found = false;
+    while (head < tail) {
+      const cur = this.bfsQueue[head++];
+      if (cur === goalIdx) {
+        found = true;
+        break;
+      }
+      const cx = cur % this.cols;
+      const cy = (cur / this.cols) | 0;
+
+      // 4 cardinal neighbors + 4 safe corner-free diagonals
+      const dirs: Array<[number, number]> = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+        [1, 1],
+        [1, -1],
+        [-1, 1],
+        [-1, -1],
+      ];
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (!this.isTileWalkable(nx, ny, habitat, pontoonMask)) continue;
+        if (dx !== 0 && dy !== 0) {
+          // Prevent diagonal corner cutting across water/pillars
+          if (
+            !this.isTileWalkable(cx + dx, cy, habitat, pontoonMask) ||
+            !this.isTileWalkable(cx, cy + dy, habitat, pontoonMask)
+          ) {
+            continue;
+          }
+        }
+        const nIdx = this.idx(nx, ny);
+        if (this.bfsVisited[nIdx] === stamp) continue;
+        this.bfsVisited[nIdx] = stamp;
+        this.bfsParent[nIdx] = cur;
+        this.bfsQueue[tail++] = nIdx;
+      }
+    }
+
+    if (!found) {
+      return { x: toX, y: toY, reachable: false };
+    }
+
+    // Reconstruct path from goal back to start and pick furthest visible waypoint up to 4 tiles ahead
+    const path: number[] = [];
+    let trace = goalIdx;
+    while (trace !== -1 && trace !== startIdx) {
+      path.push(trace);
+      trace = this.bfsParent[trace];
+    }
+    path.reverse();
+
+    let chosenIdx = path[0];
+    const maxLookahead = Math.min(path.length - 1, 4);
+    for (let i = maxLookahead; i >= 1; i--) {
+      const cand = path[i];
+      const wx = ((cand % this.cols) + 0.5) * TILE_SIZE;
+      const wy = (((cand / this.cols) | 0) + 0.5) * TILE_SIZE;
+      if (this.hasClearLine(fromX, fromY, wx, wy, habitat, pontoonMask)) {
+        chosenIdx = cand;
+        break;
+      }
+    }
+
+    return {
+      x: ((chosenIdx % this.cols) + 0.5) * TILE_SIZE,
+      y: (((chosenIdx / this.cols) | 0) + 0.5) * TILE_SIZE,
+      reachable: true,
+    };
   }
 }

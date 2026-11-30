@@ -23,8 +23,16 @@ export const m04CanalWheel: SpeciesDefinition = {
     const tile = ctx.getTileAtPixel(bot.x, bot.y);
     const inWater = tile === 'canal_water' || tile === 'basin_water' || tile === 'sluice_open';
 
+    const shiftTimer = typeof bot.memory.shiftTimer === 'number' ? bot.memory.shiftTimer : 0;
+    if (shiftTimer > 0) {
+      bot.memory.shiftTimer = shiftTimer - ctx.dt;
+      bot.statusText = 'より流れの良い水路ポイントへ移動中';
+      wander(bot, this.baseSpeed * 0.85, 'amphibious', ctx, 65);
+      stepAnim(bot, ctx.dt, 4.5);
+      return;
+    }
+
     if (inWater) {
-      // Anchor in water and spin paddlewheel to generate hydro power!
       bot.heat = Math.max(6, bot.heat - ctx.dt * 9);
       bot.energy = Math.min(100, bot.energy + ctx.dt * 6);
       stepAnim(bot, ctx.dt, tile === 'canal_water' ? 8 : 5);
@@ -42,7 +50,6 @@ export const m04CanalWheel: SpeciesDefinition = {
           radius: 18,
           color: 'rgba(140, 215, 235, 0.55)',
         });
-        // Crystallize surplus hydro-energy onto nearest bank if crystals aren't saturated
         const crystalCount = ctx.objects.filter((o) => o.kind === 'energy_crystal').length;
         if (crystalCount < 8) {
           const bank = ctx.findNearestTile(bot.x, bot.y, (t) => t === 'stone' || t === 'plaza', 6);
@@ -62,19 +69,17 @@ export const m04CanalWheel: SpeciesDefinition = {
         }
       }
 
-      // Occasionally shift to a new spot along the canal
-      if (ctx.rng() < ctx.dt * 0.03) {
-        wander(bot, this.baseSpeed * 0.7, 'amphibious', ctx, 45);
+      if (ctx.rng() < ctx.dt * 0.025) {
+        bot.memory.shiftTimer = 3.5;
       }
       return;
     }
 
-    // Not in water: march toward nearest canal_water or basin_water!
     const waterSpot = ctx.findNearestTile(
       bot.x,
       bot.y,
       (t) => t === 'canal_water' || t === 'basin_water',
-      22
+      36
     );
     if (waterSpot) {
       bot.statusText = '発電に適した水流を探して水路へ移動中';
