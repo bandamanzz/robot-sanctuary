@@ -36,6 +36,10 @@ export class SanctuaryUI {
   private diarySummaryEl!: HTMLElement;
   private audioButtons: HTMLButtonElement[] = [];
   private toolCueEl!: HTMLElement;
+  private eventBannerEl!: HTMLElement;
+  private eventBannerTagEl!: HTMLElement;
+  private eventBannerTitleEl!: HTMLElement;
+  private eventBannerSubEl!: HTMLElement;
   private viewportEl!: HTMLElement;
   private zoomResetBtn!: HTMLButtonElement;
   private facilityPickerBarEl!: HTMLElement;
@@ -66,6 +70,7 @@ export class SanctuaryUI {
   private dexAnimFrame = 0;
   private dexAnimTimer = 0;
   private uiRefreshTimer = 0;
+  private lastBannerId = -1;
 
   // Multi-touch & pointer gesture state (1-finger pan + 2-finger pinch-to-zoom + tap)
   private activePointers = new Map<number, ActivePointer>();
@@ -95,6 +100,7 @@ export class SanctuaryUI {
     this.refreshDiaryStrip();
     this.refreshTopStatus();
     this.syncControlStates();
+    this.refreshEventBanner();
 
     this.engine.onDiaryUpdated = () => {
       this.refreshDiaryStrip();
@@ -108,6 +114,11 @@ export class SanctuaryUI {
       if (this.activeDrawer === 'encyclopedia') {
         this.renderDrawerContent();
       }
+    };
+
+    this.engine.onEventBannerUpdated = () => {
+      this.refreshTopStatus();
+      this.refreshEventBanner();
     };
   }
 
@@ -123,7 +134,7 @@ export class SanctuaryUI {
           <div class="world-status">
             <span id="status-day-phase" class="mono-num">1日目・昼下がり</span>
             <span class="status-sep">/</span>
-            <span id="status-weather" class="weather-label">穏やかな晴天</span>
+            <button id="status-weather" class="weather-label" type="button" title="タップで現在の気象・現象の詳細を表示">穏やかな晴天</button>
           </div>
         </div>
 
@@ -163,6 +174,14 @@ export class SanctuaryUI {
         <canvas id="sanctuary-canvas"></canvas>
 
         <div class="tool-cue" id="tool-cue" hidden></div>
+
+        <div class="event-banner" id="event-banner" role="status" aria-live="polite" hidden>
+          <div class="event-banner-head">
+            <span class="event-banner-tag" id="event-banner-tag">気象現象</span>
+            <span class="event-banner-title" id="event-banner-title">磁気嵐</span>
+          </div>
+          <div class="event-banner-sub" id="event-banner-sub">稲光と磁気放電が遺跡に落ち、全機体のアンテナが火花を上げて共鳴する</div>
+        </div>
 
         <aside class="tracker-panel" id="tracker-panel" hidden>
           <div class="tracker-head">
@@ -265,6 +284,10 @@ export class SanctuaryUI {
     this.diarySummaryEl = root.querySelector('#diary-summary-meta')!;
     this.audioButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-audio-toggle]'));
     this.toolCueEl = root.querySelector('#tool-cue')!;
+    this.eventBannerEl = root.querySelector('#event-banner')!;
+    this.eventBannerTagEl = root.querySelector('#event-banner-tag')!;
+    this.eventBannerTitleEl = root.querySelector('#event-banner-title')!;
+    this.eventBannerSubEl = root.querySelector('#event-banner-sub')!;
     this.viewportEl = root.querySelector('#viewport-stage')!;
     this.zoomResetBtn = root.querySelector<HTMLButtonElement>('#zoom-reset')!;
     this.facilityPickerBarEl = root.querySelector('#facility-picker-bar')!;
@@ -323,6 +346,12 @@ export class SanctuaryUI {
   }
 
   private bindEvents(canvas: HTMLCanvasElement): void {
+    // Tapping current weather status shows a crisp explanation banner of the active phenomenon
+    this.weatherEl.addEventListener('click', () => {
+      this.engine.showWeatherBanner(this.engine.weather);
+      this.refreshEventBanner();
+    });
+
     // Speed buttons
     for (const [spd, btns] of this.speedButtons.entries()) {
       for (const btn of btns) {
@@ -736,7 +765,39 @@ export class SanctuaryUI {
 
     this.updateToolCue();
     this.updateTrackerHUD();
+    this.refreshEventBanner();
     this.syncDexButtonCount();
+  }
+
+  private refreshEventBanner(): void {
+    const banner = this.engine.activeEventBanner;
+    // Keep facility placement cue completely unobstructed
+    if (!banner || this.activeTool === 'facility') {
+      this.eventBannerEl.hidden = true;
+      return;
+    }
+
+    this.eventBannerEl.hidden = false;
+    this.eventBannerEl.classList.toggle('is-offset-down', !this.toolCueEl.hidden);
+    this.eventBannerEl.classList.toggle('is-legendary', banner.kind === 'legendary');
+
+    if (this.lastBannerId !== banner.id) {
+      this.lastBannerId = banner.id;
+      this.eventBannerEl.style.setProperty('--event-accent', banner.accent);
+      this.eventBannerTagEl.textContent = banner.tag;
+      this.eventBannerTitleEl.textContent = banner.title;
+      this.eventBannerSubEl.textContent = banner.subtitle;
+    }
+
+    // Gentle fade-in (0.25s) and fade-out (0.85s)
+    const remain = banner.duration - banner.elapsed;
+    let opacity = 1;
+    if (banner.elapsed < 0.25) {
+      opacity = Math.max(0, banner.elapsed / 0.25);
+    } else if (remain < 0.85) {
+      opacity = Math.max(0, remain / 0.85);
+    }
+    this.eventBannerEl.style.opacity = opacity.toFixed(3);
   }
 
   private syncDexButtonCount(): void {
@@ -755,6 +816,10 @@ export class SanctuaryUI {
         this.feedbackCueText = null;
         this.updateToolCue();
       }
+    }
+
+    if (this.engine.activeEventBanner || !this.eventBannerEl.hidden) {
+      this.refreshEventBanner();
     }
 
     this.uiRefreshTimer += realDt;

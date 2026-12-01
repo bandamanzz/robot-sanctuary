@@ -149,6 +149,54 @@ export interface FloatingEffect {
   color: string;
 }
 
+export type EventVisualActorKind =
+  | 'lightning_bolt'
+  | 'falling_part'
+  | 'crystal_eruption'
+  | 'sluice_surge'
+  | 'core_beam'
+  | 'herb_bloom'
+  | 'meteor_splash'
+  | 'solar_flare';
+
+export interface EventVisualActor {
+  id: string;
+  kind: EventVisualActorKind;
+  x: number;
+  y: number;
+  age: number;
+  maxAge: number;
+  seed: number;
+  color: string;
+  payloadKind?: WorldObjectKind;
+  impacted?: boolean;
+  scale?: number;
+}
+
+export interface ScreenShakeState {
+  intensity: number;
+  duration: number;
+  elapsed: number;
+}
+
+export interface ScreenFlashState {
+  color: string;
+  maxAlpha: number;
+  duration: number;
+  elapsed: number;
+}
+
+export interface EventBannerState {
+  id: number;
+  kind: WeatherEvent | 'legendary';
+  tag: string;
+  title: string;
+  subtitle: string;
+  accent: string;
+  elapsed: number;
+  duration: number;
+}
+
 export interface DiaryEntry {
   id: string;
   day: number;

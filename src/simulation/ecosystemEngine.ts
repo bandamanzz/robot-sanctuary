@@ -2,6 +2,8 @@ import { AmbientAudioEngine } from '../audio/ambientAudio';
 import { SPECIES_LIST, SPECIES_MAP } from '../robots/registry';
 import type {
   DiscoveryRecord,
+  EventBannerState,
+  EventVisualActor,
   FacilityInstance,
   FacilityKind,
   FloatingEffect,
@@ -9,6 +11,8 @@ import type {
   PopulationSnapshot,
   RobotInstance,
   SavedSanctuaryState,
+  ScreenFlashState,
+  ScreenShakeState,
   SimulationContext,
   SpeciesDefinition,
   TimePhase,
@@ -17,7 +21,13 @@ import type {
 } from '../types/simulation';
 import { FACILITY_MAP, MAX_PER_FACILITY_KIND, MAX_TOTAL_FACILITIES } from '../world/facilities';
 import { SanctuaryMap, TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
-import { DAY_DURATION_SEC, getTimePhase, rollNextWeather, WEATHER_LABELS } from '../world/weatherAndTime';
+import {
+  DAY_DURATION_SEC,
+  getTimePhase,
+  rollNextWeather,
+  WEATHER_EVENT_META,
+  WEATHER_LABELS,
+} from '../world/weatherAndTime';
 import { ObservationDiary } from './diary';
 import { updateFacilities } from './facilitySystem';
 import { clearSanctuaryState, loadSanctuaryState, saveSanctuaryState } from './persistence';
@@ -41,6 +51,10 @@ export class EcosystemEngine {
   public objects: WorldObject[] = [];
   public facilities: FacilityInstance[] = [];
   public effects: FloatingEffect[] = [];
+  public eventActors: EventVisualActor[] = [];
+  public screenShake: ScreenShakeState | null = null;
+  public screenFlash: ScreenFlashState | null = null;
+  public activeEventBanner: EventBannerState | null = null;
   public discovered: Record<string, DiscoveryRecord> = {};
   public history: PopulationSnapshot[] = [];
 
@@ -48,6 +62,9 @@ export class EcosystemEngine {
   private objSeq = 1;
   private botSeq = 1;
   private facSeq = 1;
+  private eventActorSeq = 1;
+  private eventBannerSeq = 1;
+  private eventBeatTimer = 0;
   private ecologyCheckTimer = 2.0;
   private legendaryCheckTimer = 3.0;
   private autoSaveTimer = 6.0;
@@ -55,6 +72,7 @@ export class EcosystemEngine {
 
   public onDiaryUpdated?: () => void;
   public onDiscoveryUpdated?: (species: SpeciesDefinition) => void;
+  public onEventBannerUpdated?: () => void;
 
   constructor() {
     const saved = loadSanctuaryState();
@@ -77,6 +95,10 @@ export class EcosystemEngine {
     this.objects = [];
     this.facilities = [];
     this.effects = [];
+    this.eventActors = [];
+    this.screenShake = null;
+    this.screenFlash = null;
+    this.activeEventBanner = null;
     this.discovered = {};
     this.history = [];
     this.uidCounters = {};
@@ -387,25 +409,32 @@ export class EcosystemEngine {
     }
     this.coreInvokeCooldown = 10;
     const next = rollNextWeather(this.timePhase, this.rng);
-    this.weather = next.weather;
-    this.weatherTimer = next.durationSec;
-    this.map.setHighWaterOverride(this.weather === 'high_water');
-    this.applyWeatherOnsetEffects();
+    this.triggerWeatherEvent(
+      next.weather,
+      next.durationSec,
+      `中央の古代コアにそっと触れると淡い波動が空へ昇った。${next.diaryNote}`
+    );
 
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'core_beam',
+      x: 480,
+      y: 304,
+      age: 0,
+      maxAge: 1.5,
+      seed: this.rng() * 100,
+      color: '#9bf0ff',
+      scale: 0.9,
+    });
     this.effects.push({
       x: 480,
       y: 304,
       kind: 'star_ring',
       age: 0,
       maxAge: 1.3,
-      radius: 58,
-      color: 'rgba(155, 234, 250, 0.85)',
+      radius: 72,
+      color: 'rgba(155, 234, 250, 0.9)',
     });
-    this.audio.playInterventionTone('crystal');
-    this.logDiaryInternal(
-      `中央の古代コアにそっと触れると淡い波動が空へ昇った。${next.diaryNote}`,
-      { dedupeKey: `core_invoke_${this.weather}`, cooldownSec: 4 }
-    );
     return true;
   }
 
@@ -635,9 +664,459 @@ export class EcosystemEngine {
     }
   }
 
+  public triggerScreenShake(intensity: number, duration = 0.42): void {
+    if (!this.screenShake || intensity >= this.screenShake.intensity) {
+      this.screenShake = { intensity, duration, elapsed: 0 };
+    }
+  }
+
+  public triggerScreenFlash(color: string, maxAlpha = 0.34, duration = 0.4): void {
+    this.screenFlash = { color, maxAlpha, duration, elapsed: 0 };
+  }
+
+  public showWeatherBanner(weather: WeatherEvent = this.weather): void {
+    const meta = WEATHER_EVENT_META[weather];
+    this.activeEventBanner = {
+      id: this.eventBannerSeq++,
+      kind: weather,
+      tag: meta.tag,
+      title: WEATHER_LABELS[weather],
+      subtitle: meta.subtitle,
+      accent: meta.accent,
+      elapsed: 0,
+      duration: 5.8,
+    };
+    this.onEventBannerUpdated?.();
+  }
+
+  public triggerWeatherEvent(
+    weather: WeatherEvent,
+    durationSec?: number,
+    customDiaryNote?: string
+  ): void {
+    this.weather = weather;
+    this.weatherTimer = durationSec ?? 26 + this.rng() * 12;
+    this.eventBeatTimer = 3.6 + this.rng() * 1.8;
+    this.map.setHighWaterOverride(this.weather === 'high_water');
+    if (weather !== 'clear') {
+      this.showWeatherBanner(weather);
+      this.audio.playEventCue(weather);
+      this.applyWeatherOnsetEffects();
+      const note = customDiaryNote ?? `${WEATHER_LABELS[weather]}が発生した。${WEATHER_EVENT_META[weather].subtitle}。`;
+      this.logDiaryInternal(note, { dedupeKey: `weather_${weather}`, cooldownSec: 4 });
+    }
+  }
+
+  private pickVisibleCourtyardLandPoint(): { x: number; y: number } {
+    for (let i = 0; i < 18; i++) {
+      const rx = 355 + this.rng() * 250;
+      const ry = 195 + this.rng() * 220;
+      const k = this.map.getTileAtPixel(rx, ry);
+      if (k === 'stone' || k === 'plaza' || k === 'moss') {
+        if (Math.hypot(rx - 480, ry - 304) > 36) {
+          return { x: rx, y: ry };
+        }
+      }
+    }
+    return this.findSpawnPointForHabitat('land');
+  }
+
+  private spawnLightningStrike(delay = 0): void {
+    const pt = this.pickVisibleCourtyardLandPoint();
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'lightning_bolt',
+      x: pt.x,
+      y: pt.y,
+      age: -delay,
+      maxAge: 0.72,
+      seed: this.rng() * 1000,
+      color: '#b8f3ff',
+      impacted: false,
+    });
+  }
+
+  private spawnFallingPart(
+    payloadKind?: 'ancient_part_gear' | 'ancient_part_stone',
+    delay = 0
+  ): void {
+    const pt = this.pickVisibleCourtyardLandPoint();
+    const kind = payloadKind ?? (this.rng() < 0.5 ? 'ancient_part_gear' : 'ancient_part_stone');
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'falling_part',
+      x: pt.x,
+      y: pt.y,
+      age: -delay,
+      maxAge: 1.05,
+      seed: this.rng() * 1000,
+      color: '#f2b85c',
+      payloadKind: kind,
+      impacted: false,
+    });
+  }
+
+  private spawnCrystalEruption(delay = 0): void {
+    const pt = this.pickVisibleCourtyardLandPoint();
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'crystal_eruption',
+      x: pt.x,
+      y: pt.y,
+      age: -delay,
+      maxAge: 1.35,
+      seed: this.rng() * 1000,
+      color: '#8cf4ff',
+      payloadKind: 'energy_crystal',
+      impacted: false,
+    });
+  }
+
+  private spawnCoreResonancePulse(isOnset = false): void {
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'core_beam',
+      x: 480,
+      y: 304,
+      age: 0,
+      maxAge: isOnset ? 2.2 : 1.45,
+      seed: this.rng() * 1000,
+      color: '#7be8ff',
+      scale: isOnset ? 1.2 : 0.85,
+    });
+    this.triggerScreenShake(isOnset ? 3.2 : 1.5, isOnset ? 0.48 : 0.28);
+    this.triggerScreenFlash('rgba(140, 236, 255, 1)', isOnset ? 0.24 : 0.11, 0.45);
+    this.effects.push(
+      {
+        x: 480,
+        y: 304,
+        kind: 'pulse_cyan',
+        age: 0,
+        maxAge: 1.5,
+        radius: 135,
+        color: 'rgba(140, 236, 255, 0.85)',
+      },
+      {
+        x: 480,
+        y: 304,
+        kind: 'star_ring',
+        age: 0,
+        maxAge: 2.1,
+        radius: 225,
+        color: 'rgba(180, 245, 255, 0.65)',
+      }
+    );
+  }
+
+  private spawnSluiceSurges(isOnset = false): void {
+    for (const gate of this.map.sluiceGates) {
+      const gx = (gate.tx + 0.5) * TILE_SIZE;
+      const gy = (gate.ty + 0.5) * TILE_SIZE;
+      this.eventActors.push({
+        id: `eva_${this.eventActorSeq++}`,
+        kind: 'sluice_surge',
+        x: gx,
+        y: gy,
+        age: 0,
+        maxAge: 1.45,
+        seed: this.rng() * 1000,
+        color: '#6ec4e8',
+      });
+      this.effects.push({
+        x: gx,
+        y: gy,
+        kind: 'ripple',
+        age: 0,
+        maxAge: 1.4,
+        radius: 54,
+        color: 'rgba(128, 218, 244, 0.82)',
+      });
+    }
+    if (isOnset) {
+      this.triggerScreenShake(2.4, 0.42);
+      this.triggerScreenFlash('rgba(100, 198, 235, 1)', 0.18, 0.45);
+    }
+  }
+
+  private spawnMeteorSplash(delay = 0): void {
+    const pt = this.pickVisibleCourtyardLandPoint();
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'meteor_splash',
+      x: pt.x,
+      y: pt.y,
+      age: -delay,
+      maxAge: 1.1,
+      seed: this.rng() * 1000,
+      color: '#ffe484',
+      impacted: false,
+    });
+  }
+
+  private spawnHerbBloom(delay = 0): void {
+    const pt = this.pickVisibleCourtyardLandPoint();
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'herb_bloom',
+      x: pt.x,
+      y: pt.y,
+      age: -delay,
+      maxAge: 1.2,
+      seed: this.rng() * 1000,
+      color: '#ffb4c4',
+      payloadKind: 'glow_herb',
+      impacted: false,
+    });
+  }
+
+  private spawnSolarFlare(): void {
+    const px = 480 + (this.rng() - 0.5) * 110;
+    const py = 304 + (this.rng() - 0.5) * 84;
+    const tile = this.map.getTileAtPixel(px, py);
+    const pt =
+      tile === 'stone' || tile === 'plaza' || tile === 'moss'
+        ? { x: px, y: py }
+        : this.pickVisibleCourtyardLandPoint();
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'solar_flare',
+      x: pt.x,
+      y: pt.y,
+      age: 0,
+      maxAge: 1.4,
+      seed: this.rng() * 1000,
+      color: '#ffd86b',
+      payloadKind: 'energy_crystal',
+      impacted: false,
+    });
+  }
+
+  private spawnLegendaryArrivalChoreography(sp: SpeciesDefinition, x: number, y: number): void {
+    this.eventActors.push({
+      id: `eva_${this.eventActorSeq++}`,
+      kind: 'core_beam',
+      x,
+      y,
+      age: 0,
+      maxAge: 2.8,
+      seed: this.rng() * 1000,
+      color: '#ffd166',
+      scale: 1.35,
+    });
+    this.effects.push(
+      {
+        x,
+        y,
+        kind: 'star_ring',
+        age: 0,
+        maxAge: 2.0,
+        radius: 96,
+        color: 'rgba(255, 224, 128, 0.92)',
+      },
+      {
+        x,
+        y,
+        kind: 'pulse_gold',
+        age: 0,
+        maxAge: 1.4,
+        radius: 56,
+        color: 'rgba(255, 240, 185, 0.9)',
+      }
+    );
+    this.triggerScreenShake(2.6, 0.46);
+    this.triggerScreenFlash('rgba(255, 228, 138, 1)', 0.28, 0.55);
+    this.activeEventBanner = {
+      id: this.eventBannerSeq++,
+      kind: 'legendary',
+      tag: '希少個体 降臨',
+      title: `${sp.name} が姿を現した！`,
+      subtitle: '箱庭の気象と環境が共鳴し、極めて稀な機械生命体が舞い降りた',
+      accent: '#ffd166',
+      elapsed: 0,
+      duration: 6.5,
+    };
+    this.onEventBannerUpdated?.();
+  }
+
+  private updateEventChoreography(realDt: number): void {
+    if (this.screenShake) {
+      this.screenShake.elapsed += realDt;
+      if (this.screenShake.elapsed >= this.screenShake.duration) {
+        this.screenShake = null;
+      }
+    }
+    if (this.screenFlash) {
+      this.screenFlash.elapsed += realDt;
+      if (this.screenFlash.elapsed >= this.screenFlash.duration) {
+        this.screenFlash = null;
+      }
+    }
+    if (this.activeEventBanner) {
+      this.activeEventBanner.elapsed += realDt;
+      if (this.activeEventBanner.elapsed >= this.activeEventBanner.duration) {
+        this.activeEventBanner = null;
+        this.onEventBannerUpdated?.();
+      }
+    }
+
+    // Advance event visual actors in human-readable real time (mild speed-up at 5x)
+    const actorDt = this.speedMultiplier === 0 ? 0 : realDt * (this.speedMultiplier >= 5 ? 1.45 : 1.0);
+    if (actorDt <= 0) return;
+
+    for (let i = this.eventActors.length - 1; i >= 0; i--) {
+      const a = this.eventActors[i];
+      a.age += actorDt;
+      if (a.age < 0) continue;
+
+      const prog = a.age / Math.max(0.01, a.maxAge);
+
+      if (a.kind === 'lightning_bolt' && !a.impacted && prog >= 0.02) {
+        a.impacted = true;
+        this.triggerScreenShake(4.2, 0.36);
+        this.triggerScreenFlash('rgba(195, 240, 255, 1)', 0.38, 0.26);
+        this.audio.playThunderCrack();
+        this.effects.push(
+          {
+            x: a.x,
+            y: a.y,
+            kind: 'pulse_cyan',
+            age: 0,
+            maxAge: 0.9,
+            radius: 46,
+            color: 'rgba(175, 242, 255, 0.92)',
+          },
+          {
+            x: a.x,
+            y: a.y,
+            kind: 'spark',
+            age: 0,
+            maxAge: 0.55,
+            radius: 26,
+            color: 'rgba(255, 244, 180, 0.95)',
+          }
+        );
+        for (const bot of this.robots) {
+          if (Math.hypot(bot.x - a.x, bot.y - a.y) < 110) {
+            bot.emote = 'spark';
+            bot.emoteTimer = 1.5;
+            bot.energy = Math.min(100, bot.energy + 6);
+          }
+        }
+      } else if (a.kind === 'falling_part' && !a.impacted && prog >= 0.68) {
+        a.impacted = true;
+        this.triggerScreenShake(2.1, 0.22);
+        this.audio.playPartImpact();
+        this.spawnObjectInternal({
+          kind: a.payloadKind ?? 'ancient_part_gear',
+          x: a.x,
+          y: a.y,
+          energy: 35,
+          stage: 1,
+          ttl: 200,
+        });
+        this.effects.push(
+          {
+            x: a.x,
+            y: a.y,
+            kind: 'pulse_gold',
+            age: 0,
+            maxAge: 0.75,
+            radius: 30,
+            color: 'rgba(245, 200, 118, 0.88)',
+          },
+          {
+            x: a.x,
+            y: a.y,
+            kind: 'ripple',
+            age: 0,
+            maxAge: 0.65,
+            radius: 22,
+            color: 'rgba(215, 224, 232, 0.75)',
+          }
+        );
+      } else if (a.kind === 'crystal_eruption' && !a.impacted && prog >= 0.52) {
+        a.impacted = true;
+        this.triggerScreenShake(2.4, 0.28);
+        this.audio.playCrystalErupt();
+        this.spawnObjectInternal({
+          kind: 'energy_crystal',
+          x: a.x,
+          y: a.y,
+          energy: 110,
+          stage: 2,
+          ttl: 210,
+        });
+        this.effects.push({
+          x: a.x,
+          y: a.y,
+          kind: 'pulse_cyan',
+          age: 0,
+          maxAge: 1.0,
+          radius: 42,
+          color: 'rgba(155, 246, 255, 0.9)',
+        });
+      } else if (a.kind === 'herb_bloom' && !a.impacted && prog >= 0.58) {
+        a.impacted = true;
+        this.spawnObjectInternal({
+          kind: 'glow_herb',
+          x: a.x,
+          y: a.y,
+          energy: 50,
+          stage: 1,
+          ttl: 160,
+        });
+        this.effects.push({
+          x: a.x,
+          y: a.y,
+          kind: 'pulse_gold',
+          age: 0,
+          maxAge: 0.9,
+          radius: 30,
+          color: 'rgba(255, 196, 208, 0.85)',
+        });
+      } else if (a.kind === 'solar_flare' && !a.impacted && prog >= 0.55) {
+        a.impacted = true;
+        this.spawnObjectInternal({
+          kind: 'energy_crystal',
+          x: a.x,
+          y: a.y,
+          energy: 120,
+          stage: 3,
+          ttl: 200,
+        });
+        this.effects.push({
+          x: a.x,
+          y: a.y,
+          kind: 'star_ring',
+          age: 0,
+          maxAge: 1.1,
+          radius: 48,
+          color: 'rgba(255, 224, 120, 0.92)',
+        });
+      } else if (a.kind === 'meteor_splash' && !a.impacted && prog >= 0.54) {
+        a.impacted = true;
+        this.triggerScreenShake(1.4, 0.18);
+        this.effects.push({
+          x: a.x,
+          y: a.y,
+          kind: 'star_ring',
+          age: 0,
+          maxAge: 1.0,
+          radius: 38,
+          color: 'rgba(255, 236, 150, 0.88)',
+        });
+      }
+
+      if (a.age >= a.maxAge) {
+        this.eventActors.splice(i, 1);
+      }
+    }
+  }
+
   public step(realDt: number): void {
     const clampedRealDt = Math.min(realDt, 0.08);
     this.audio.updateAmbience(this.weather, this.map.waterRatio, this.speedMultiplier === 0);
+    this.updateEventChoreography(clampedRealDt);
     if (this.speedMultiplier === 0) return;
 
     // Sub-step when running at 2x or 5x so movement & collision never tunnel across walls/canals
@@ -657,57 +1136,51 @@ export class EcosystemEngine {
   }
 
   private applyWeatherOnsetEffects(): void {
-    if (this.weather === 'rain' && this.map.mossRatio < 0.30) {
-      this.map.growRandomMoss(this.rng, 2);
-    }
-    if (this.weather === 'part_fall') {
-      for (let i = 0; i < 3; i++) {
-        const pt = this.findSpawnPointForHabitat('land');
-        this.spawnObjectInternal({
-          kind: i % 2 === 0 ? 'ancient_part_gear' : 'ancient_part_stone',
-          x: pt.x,
-          y: pt.y,
-          energy: 35,
-          stage: 1,
-          ttl: 200,
-        });
-      }
-    }
-    if (this.weather === 'crystal_bloom') {
-      for (let i = 0; i < 3; i++) {
-        const pt = this.findSpawnPointForHabitat('land');
-        this.spawnObjectInternal({
-          kind: 'energy_crystal',
-          x: pt.x,
-          y: pt.y,
-          energy: 110,
-          stage: 2,
-          ttl: 210,
-        });
-      }
-    }
-    if (this.weather === 'pollen_wind') {
+    if (this.weather === 'rain') {
       if (this.map.mossRatio < 0.30) this.map.growRandomMoss(this.rng, 2);
-      for (let i = 0; i < 2; i++) {
-        const pt = this.findSpawnPointForHabitat('land');
-        this.spawnObjectInternal({
-          kind: 'glow_herb',
-          x: pt.x,
-          y: pt.y,
-          energy: 50,
-          stage: 1,
-          ttl: 160,
-        });
-      }
-    }
-    if (this.weather === 'solar_halo') {
-      this.spawnObjectInternal({
-        kind: 'energy_crystal',
-        x: 480 + (this.rng() - 0.5) * 90,
-        y: 304 + (this.rng() - 0.5) * 70,
-        energy: 120,
-        stage: 3,
-        ttl: 200,
+      this.triggerScreenFlash('rgba(130, 190, 225, 1)', 0.16, 0.5);
+    } else if (this.weather === 'fog') {
+      this.triggerScreenFlash('rgba(204, 222, 234, 1)', 0.2, 0.7);
+    } else if (this.weather === 'magnetic_storm') {
+      this.spawnLightningStrike(0);
+      this.spawnLightningStrike(0.42);
+    } else if (this.weather === 'part_fall') {
+      this.triggerScreenFlash('rgba(245, 200, 120, 1)', 0.14, 0.35);
+      this.spawnFallingPart('ancient_part_gear', 0.0);
+      this.spawnFallingPart('ancient_part_stone', 0.28);
+      this.spawnFallingPart('ancient_part_gear', 0.56);
+    } else if (this.weather === 'crystal_bloom') {
+      this.triggerScreenShake(2.8, 0.45);
+      this.triggerScreenFlash('rgba(155, 245, 255, 1)', 0.22, 0.45);
+      this.spawnCrystalEruption(0.0);
+      this.spawnCrystalEruption(0.3);
+      this.spawnCrystalEruption(0.6);
+    } else if (this.weather === 'pollen_wind') {
+      if (this.map.mossRatio < 0.30) this.map.growRandomMoss(this.rng, 2);
+      this.triggerScreenFlash('rgba(255, 212, 198, 1)', 0.16, 0.55);
+      this.spawnHerbBloom(0.1);
+      this.spawnHerbBloom(0.45);
+    } else if (this.weather === 'solar_halo') {
+      this.triggerScreenFlash('rgba(255, 226, 130, 1)', 0.24, 0.65);
+      this.spawnSolarFlare();
+    } else if (this.weather === 'ancient_resonance') {
+      this.spawnCoreResonancePulse(true);
+    } else if (this.weather === 'high_water') {
+      this.spawnSluiceSurges(true);
+    } else if (this.weather === 'meteor_shower') {
+      this.triggerScreenFlash('rgba(255, 238, 175, 1)', 0.18, 0.5);
+      this.spawnMeteorSplash(0.12);
+      this.spawnMeteorSplash(0.55);
+    } else if (this.weather === 'aurora_night') {
+      this.triggerScreenFlash('rgba(120, 238, 205, 1)', 0.2, 0.7);
+      this.effects.push({
+        x: 480,
+        y: 260,
+        kind: 'star_ring',
+        age: 0,
+        maxAge: 1.8,
+        radius: 130,
+        color: 'rgba(130, 242, 210, 0.68)',
       });
     }
   }
@@ -736,25 +1209,36 @@ export class EcosystemEngine {
         this.map.setHighWaterOverride(false);
       } else {
         const next = rollNextWeather(this.timePhase, this.rng);
-        this.weather = next.weather;
-        this.weatherTimer = next.durationSec;
-        this.map.setHighWaterOverride(this.weather === 'high_water');
-        this.logDiaryInternal(next.diaryNote, { dedupeKey: `weather_${this.weather}`, cooldownSec: 25 });
-        this.applyWeatherOnsetEffects();
+        this.triggerWeatherEvent(next.weather, next.durationSec, next.diaryNote);
       }
     }
 
-    // Ancient Core Resonance continuous wave pulse
-    if (this.weather === 'ancient_resonance' && this.rng() < dt * 0.8) {
-      this.effects.push({
-        x: 480,
-        y: 304,
-        kind: 'pulse_cyan',
-        age: 0,
-        maxAge: 1.4,
-        radius: 64,
-        color: 'rgba(150, 232, 248, 0.55)',
-      });
+    // 2b. Ongoing dramatic beats during active phenomena so every event feels alive!
+    if (this.weather !== 'clear') {
+      this.eventBeatTimer -= dt;
+      if (this.eventBeatTimer <= 0) {
+        if (this.weather === 'magnetic_storm') {
+          this.eventBeatTimer = 3.2 + this.rng() * 2.4;
+          this.spawnLightningStrike(0);
+        } else if (this.weather === 'ancient_resonance') {
+          this.eventBeatTimer = 4.2 + this.rng() * 1.6;
+          this.spawnCoreResonancePulse(false);
+        } else if (this.weather === 'part_fall') {
+          this.eventBeatTimer = 5.4 + this.rng() * 2.2;
+          this.spawnFallingPart(undefined, 0);
+        } else if (this.weather === 'crystal_bloom') {
+          this.eventBeatTimer = 6.2 + this.rng() * 2.5;
+          this.spawnCrystalEruption(0);
+        } else if (this.weather === 'high_water') {
+          this.eventBeatTimer = 4.4 + this.rng() * 2.0;
+          this.spawnSluiceSurges(false);
+        } else if (this.weather === 'meteor_shower') {
+          this.eventBeatTimer = 3.2 + this.rng() * 2.0;
+          this.spawnMeteorSplash(0);
+        } else {
+          this.eventBeatTimer = 5.5;
+        }
+      }
     }
 
     // Gather active pontoon ferry positions once per sub-step for BFS bridge pathfinding
@@ -1225,6 +1709,8 @@ export class EcosystemEngine {
     ) {
       const bot = this.spawnRobotAt('l01_astral_observer', 495, 290);
       if (bot) {
+        const sp = SPECIES_MAP.get('l01_astral_observer');
+        if (sp) this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
         this.audio.playLegendaryChime();
         this.logDiaryInternal(
           hasObservatory
@@ -1246,6 +1732,8 @@ export class EcosystemEngine {
       if (distinctLarge.size >= 3 && this.weather === 'magnetic_storm' && this.rng() < (hasBelfry ? 0.58 : 0.38)) {
         const bot = this.spawnRobotAt('l02_crystal_tuner', 480, 290);
         if (bot) {
+          const sp = SPECIES_MAP.get('l02_crystal_tuner');
+          if (sp) this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
           this.audio.playLegendaryChime();
           this.logDiaryInternal(
             hasBelfry
@@ -1268,6 +1756,8 @@ export class EcosystemEngine {
     ) {
       const bot = this.spawnRobotAt('l03_primordial_warden', 480, 260);
       if (bot) {
+        const sp = SPECIES_MAP.get('l03_primordial_warden');
+        if (sp) this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
         this.audio.playLegendaryChime();
         this.logDiaryInternal(
           hasNursery
@@ -1289,6 +1779,8 @@ export class EcosystemEngine {
       if ((towerCount >= 4 || relicCount >= 2) && this.rng() < (hasObservatory ? 0.58 : 0.38)) {
         const bot = this.spawnRobotAt('l04_chrono_phoenix', 480, 250);
         if (bot) {
+          const sp = SPECIES_MAP.get('l04_chrono_phoenix');
+          if (sp) this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
           this.audio.playLegendaryChime();
           this.logDiaryInternal(
             '【希少個体確認】輝く空の極光と石塔の祈りが重なり、紅蓮と黄金の翼『時詠みの不死鳥機』が天から舞い降りた！',

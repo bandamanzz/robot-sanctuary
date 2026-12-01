@@ -24,6 +24,75 @@ export const WEATHER_LABELS: Record<WeatherEvent, string> = {
   crystal_bloom: '結晶脈の開花',
 };
 
+export interface WeatherEventMeta {
+  tag: string;
+  subtitle: string;
+  accent: string;
+}
+
+export const WEATHER_EVENT_META: Record<WeatherEvent, WeatherEventMeta> = {
+  clear: {
+    tag: '平常気象',
+    subtitle: '澄んだ空の下で機械生命体たちが穏やかに活動している',
+    accent: '#98a7b6',
+  },
+  rain: {
+    tag: '気象現象',
+    subtitle: '石畳と水路に雨粒が跳ね、機体の熱が冷まされて苔が潤う',
+    accent: '#6ec4e8',
+  },
+  fog: {
+    tag: '気象現象',
+    subtitle: '水路から濃い白霧が流れ込み、霧に紛れて希少な浮遊種が近づく',
+    accent: '#b7cddc',
+  },
+  meteor_shower: {
+    tag: '天体現象',
+    subtitle: '夜空を貫く流星群が降り注ぎ、星屑の波紋が箱庭を照らす',
+    accent: '#ffe07a',
+  },
+  magnetic_storm: {
+    tag: '放電異常',
+    subtitle: '稲光と磁気放電が遺跡に落ち、全機体のアンテナが火花を上げて共鳴する',
+    accent: '#9be7ff',
+  },
+  high_water: {
+    tag: '水門現象',
+    subtitle: '地下導管から水門へ勢いよく水が噴き出し、乾いた水路が一気に満ちる',
+    accent: '#4db8d8',
+  },
+  part_fall: {
+    tag: '飛来現象',
+    subtitle: '上空から古代の歯車や石材パーツが次々と石畳へ落下してくる',
+    accent: '#f0b254',
+  },
+  aurora_night: {
+    tag: '天体現象',
+    subtitle: '翡翠色と薔薇色のオーロラが揺らめき、全機体のエネルギーが穏やかに満ちる',
+    accent: '#76e8c8',
+  },
+  pollen_wind: {
+    tag: '生態現象',
+    subtitle: '温かな風に乗って光る胞子と花びらが舞い、新たな発光草が芽吹く',
+    accent: '#ffb2c0',
+  },
+  solar_halo: {
+    tag: '天体現象',
+    subtitle: '幾筋もの陽光と光の輪が降り注ぎ、充電速度上昇とともに結晶が凝縮する',
+    accent: '#ffd36b',
+  },
+  ancient_resonance: {
+    tag: '遺跡共鳴',
+    subtitle: '中央の古代コアから光の柱と大波動が放たれ、箱庭全体が強く脈動する',
+    accent: '#7be8ff',
+  },
+  crystal_bloom: {
+    tag: '地脈現象',
+    subtitle: '石畳の地脈が震えて裂け目から光が噴き上がり、エネルギー結晶が開花する',
+    accent: '#8cf4ff',
+  },
+};
+
 export function getTimePhase(dayProgress: number): TimePhase {
   if (dayProgress < 0.16) return 'dawn';
   if (dayProgress < 0.62) return 'day';

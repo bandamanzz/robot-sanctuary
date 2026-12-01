@@ -188,4 +188,145 @@ export class AmbientAudioEngine {
     osc.start(now);
     osc.stop(now + 0.17);
   }
+
+  public playThunderCrack(): void {
+    if (!this.enabled || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    // Brief crisp electric zap + low thunder rumble
+    const zap = this.ctx.createOscillator();
+    const zapGain = this.ctx.createGain();
+    zap.type = 'sawtooth';
+    zap.frequency.setValueAtTime(1180, now);
+    zap.frequency.exponentialRampToValueAtTime(190, now + 0.11);
+    zapGain.gain.setValueAtTime(0.0001, now);
+    zapGain.gain.linearRampToValueAtTime(0.08, now + 0.01);
+    zapGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    zap.connect(zapGain);
+    zapGain.connect(this.masterGain);
+    zap.start(now);
+    zap.stop(now + 0.16);
+
+    const rumble = this.ctx.createOscillator();
+    const rumbleGain = this.ctx.createGain();
+    rumble.type = 'triangle';
+    rumble.frequency.setValueAtTime(76, now + 0.04);
+    rumble.frequency.exponentialRampToValueAtTime(38, now + 0.55);
+    rumbleGain.gain.setValueAtTime(0.0001, now + 0.04);
+    rumbleGain.gain.linearRampToValueAtTime(0.11, now + 0.09);
+    rumbleGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+    rumble.connect(rumbleGain);
+    rumbleGain.connect(this.masterGain);
+    rumble.start(now + 0.04);
+    rumble.stop(now + 0.65);
+  }
+
+  public playPartImpact(): void {
+    if (!this.enabled || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(320 + Math.random() * 140, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.14);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.085, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  }
+
+  public playCrystalErupt(): void {
+    if (!this.enabled || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = [880, 1174.66, 1760];
+    notes.forEach((f, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * 0.06;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.055, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.45);
+    });
+  }
+
+  public playEventCue(weather: WeatherEvent): void {
+    if (!this.enabled || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (weather === 'magnetic_storm') {
+      this.playThunderCrack();
+      return;
+    }
+    if (weather === 'crystal_bloom') {
+      this.playCrystalErupt();
+      return;
+    }
+    if (weather === 'ancient_resonance') {
+      [196, 392, 587.33].forEach((freq, i) => {
+        if (!this.ctx || !this.masterGain) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = i === 0 ? 'sine' : 'triangle';
+        osc.frequency.setValueAtTime(freq, now + i * 0.05);
+        g.gain.setValueAtTime(0.0001, now + i * 0.05);
+        g.gain.linearRampToValueAtTime(i === 0 ? 0.1 : 0.045, now + 0.15 + i * 0.05);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 1.45);
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start(now + i * 0.05);
+        osc.stop(now + 1.5);
+      });
+      return;
+    }
+    if (weather === 'high_water') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(92, now + 0.55);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.09, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.7);
+      return;
+    }
+    // Gentle atmospheric shimmer chord for meteor_shower, aurora_night, solar_halo, pollen_wind, fog, rain, part_fall
+    const chords: Partial<Record<WeatherEvent, number[]>> = {
+      meteor_shower: [1046.5, 880, 659.25],
+      aurora_night: [523.25, 783.99, 987.77],
+      solar_halo: [587.33, 739.99, 880],
+      pollen_wind: [659.25, 783.99, 1046.5],
+      part_fall: [493.88, 392],
+      fog: [293.66, 440],
+      rain: [440, 523.25],
+    };
+    const notes = chords[weather];
+    if (!notes) return;
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * 0.11;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.045, t + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.8);
+    });
+  }
 }
