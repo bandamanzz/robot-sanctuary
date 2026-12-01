@@ -1,4 +1,4 @@
-import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, visitSynergyFacility, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m17AlchemyPot: SpeciesDefinition = {
@@ -68,6 +68,21 @@ export const m17AlchemyPot: SpeciesDefinition = {
     }
 
     bot.actionTimer = Math.max(0, bot.actionTimer - ctx.dt);
+    if (
+      visitSynergyFacility(
+        bot,
+        'moss_nursery',
+        this.baseSpeed,
+        'land',
+        ctx,
+        '発光草の苗床へ胞子素材を受け取りに移動中',
+        '発光草の苗床のそばで結晶の元をコトコト調合中',
+        7.5,
+        20
+      )
+    ) {
+      return;
+    }
     bot.statusText = '釜の泡をコトコト鳴らしながら素材探し中';
     wander(bot, this.baseSpeed, 'land', ctx, 95);
     stepAnim(bot, ctx.dt, 4.5);

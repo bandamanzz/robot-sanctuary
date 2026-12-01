@@ -2,6 +2,8 @@ import { AmbientAudioEngine } from '../audio/ambientAudio';
 import { SPECIES_LIST, SPECIES_MAP } from '../robots/registry';
 import type {
   DiscoveryRecord,
+  FacilityInstance,
+  FacilityKind,
   FloatingEffect,
   HabitatType,
   PopulationSnapshot,
@@ -13,9 +15,11 @@ import type {
   WeatherEvent,
   WorldObject,
 } from '../types/simulation';
+import { FACILITY_MAP, MAX_PER_FACILITY_KIND, MAX_TOTAL_FACILITIES } from '../world/facilities';
 import { SanctuaryMap, TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
 import { DAY_DURATION_SEC, getTimePhase, rollNextWeather, WEATHER_LABELS } from '../world/weatherAndTime';
 import { ObservationDiary } from './diary';
+import { updateFacilities } from './facilitySystem';
 import { clearSanctuaryState, loadSanctuaryState, saveSanctuaryState } from './persistence';
 
 export class EcosystemEngine {
@@ -31,9 +35,11 @@ export class EcosystemEngine {
 
   public speedMultiplier: 0 | 1 | 2 | 5 = 1;
   public trackedRobotId: string | null = null;
+  public selectedFacilityId: string | null = null;
 
   public robots: RobotInstance[] = [];
   public objects: WorldObject[] = [];
+  public facilities: FacilityInstance[] = [];
   public effects: FloatingEffect[] = [];
   public discovered: Record<string, DiscoveryRecord> = {};
   public history: PopulationSnapshot[] = [];
@@ -41,6 +47,7 @@ export class EcosystemEngine {
   private uidCounters: Record<string, number> = {};
   private objSeq = 1;
   private botSeq = 1;
+  private facSeq = 1;
   private ecologyCheckTimer = 2.0;
   private legendaryCheckTimer = 3.0;
   private autoSaveTimer = 6.0;
@@ -68,11 +75,13 @@ export class EcosystemEngine {
     this.weatherTimer = 32;
     this.robots = [];
     this.objects = [];
+    this.facilities = [];
     this.effects = [];
     this.discovered = {};
     this.history = [];
     this.uidCounters = {};
     this.trackedRobotId = null;
+    this.selectedFacilityId = null;
 
     // Reset map sluice gates (North & West open, East closed so player can experiment)
     this.map.sluiceGates[0].isOpen = true;
@@ -117,6 +126,34 @@ export class EcosystemEngine {
       });
     }
 
+    // Seed 2 starter ancient facilities nestled beside the central courtyard
+    this.facilities.push(
+      {
+        id: `fac_init_${this.facSeq++}`,
+        kind: 'solar_pylon',
+        x: 424,
+        y: 248,
+        activeTimer: 1.5,
+        pulseTimer: 4,
+        charge: 65,
+        interactions: 0,
+        lastSynergyLabel: '集光待機中',
+        builtDay: 1,
+      },
+      {
+        id: `fac_init_${this.facSeq++}`,
+        kind: 'tinker_workshop',
+        x: 536,
+        y: 358,
+        activeTimer: 1.2,
+        pulseTimer: 12,
+        charge: 40,
+        interactions: 0,
+        lastSynergyLabel: '整備待機中',
+        builtDay: 1,
+      }
+    );
+
     // Seed vibrant balanced initial population from currently registered foundational species
     const tinySpecies = SPECIES_LIST.filter((s) => s.tier === 'tiny');
     const mediumSpecies = SPECIES_LIST.filter((s) => s.tier === 'medium');
@@ -143,9 +180,38 @@ export class EcosystemEngine {
     this.diary.record(
       1,
       this.timePhase,
-      '遺跡の中庭で観察記録を開始した。静かな石畳と水路のあいだを、色鮮やかな自律機たちが思い思いに歩き回っている。'
+      '遺跡の中庭で観察記録を開始した。集光充電塔と古い工房のそばを、色鮮やかな自律機たちが思い思いに歩き回っている。'
     );
     this.recordPopulationSnapshot();
+  }
+
+  private seedStarterFacilities(): void {
+    this.facilities.push(
+      {
+        id: `fac_init_${this.facSeq++}`,
+        kind: 'solar_pylon',
+        x: 424,
+        y: 248,
+        activeTimer: 1.5,
+        pulseTimer: 4,
+        charge: 65,
+        interactions: 0,
+        lastSynergyLabel: '集光待機中',
+        builtDay: this.day,
+      },
+      {
+        id: `fac_init_${this.facSeq++}`,
+        kind: 'tinker_workshop',
+        x: 536,
+        y: 358,
+        activeTimer: 1.2,
+        pulseTimer: 12,
+        charge: 40,
+        interactions: 0,
+        lastSynergyLabel: '整備待機中',
+        builtDay: this.day,
+      }
+    );
   }
 
   public resetSanctuary(): void {
@@ -168,15 +234,19 @@ export class EcosystemEngine {
     this.map.restoreState(saved.sluiceStates || {}, saved.mossCoords || []);
     this.map.setHighWaterOverride(this.weather === 'high_water');
 
-    // Only restore robots whose species exists in registry
     this.robots = (saved.robots || []).filter((r) => SPECIES_MAP.has(r.speciesId));
     this.objects = saved.objects || [];
+    if (Array.isArray(saved.facilities)) {
+      this.facilities = saved.facilities.filter((f) => FACILITY_MAP.has(f.kind));
+    } else {
+      this.facilities = [];
+      this.seedStarterFacilities();
+    }
     this.discovered = saved.discovered || {};
     this.diary.restore(saved.diary || []);
     this.history = saved.history || [];
     this.snapshotLastDay = this.day;
 
-    // Ensure newly added species in later phases also get introduced naturally if upgrading save!
     if (this.robots.length < 12) {
       this.replenishFoundationalPopulation();
     }
@@ -197,6 +267,7 @@ export class EcosystemEngine {
       mossCoords: this.map.serializeMoss(),
       robots: this.robots,
       objects: this.objects,
+      facilities: this.facilities,
       discovered: this.discovered,
       diary: this.diary.entries,
       history: this.history,
@@ -430,6 +501,114 @@ export class EcosystemEngine {
     return true;
   }
 
+  public findFacilityAtPixel(worldX: number, worldY: number, hitRadius = 22): FacilityInstance | null {
+    let best: FacilityInstance | null = null;
+    let bestD = Math.max(22, hitRadius);
+    for (const f of this.facilities) {
+      const d = Math.hypot(f.x - worldX, f.y - 6 - worldY);
+      if (d <= bestD) {
+        best = f;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  public playerRemoveFacility(id: string): boolean {
+    const idx = this.facilities.findIndex((f) => f.id === id);
+    if (idx < 0) return false;
+    const removed = this.facilities[idx];
+    const def = FACILITY_MAP.get(removed.kind);
+    this.facilities.splice(idx, 1);
+    if (this.selectedFacilityId === id) {
+      this.selectedFacilityId = null;
+    }
+    this.audio.playInterventionTone('part');
+    if (def) {
+      this.logDiaryInternal(
+        `箱庭の景観を整えるため、設置していた『${def.name}』を静かに撤去した。`,
+        { dedupeKey: `rm_fac_${def.kind}`, cooldownSec: 3 }
+      );
+    }
+    this.saveNow();
+    return true;
+  }
+
+  public playerPlaceFacility(
+    kind: FacilityKind,
+    worldX: number,
+    worldY: number
+  ): { ok: boolean; reason?: string; facility?: FacilityInstance } {
+    const def = FACILITY_MAP.get(kind);
+    if (!def) return { ok: false, reason: '不明な施設です' };
+
+    // If tapping right on an existing facility of any kind, let caller handle removal/toggle
+    if (this.facilities.length >= MAX_TOTAL_FACILITIES) {
+      return { ok: false, reason: `施設は最大${MAX_TOTAL_FACILITIES}基まで設置できます（既存施設をタップで撤去可能）` };
+    }
+    const sameKindCount = this.facilities.filter((f) => f.kind === kind).length;
+    if (sameKindCount >= MAX_PER_FACILITY_KIND) {
+      return { ok: false, reason: `${def.name}は最大${MAX_PER_FACILITY_KIND}基まで設置できます` };
+    }
+
+    // Snap cleanly to nearest dry buildable tile center (avoiding water, bridges, core, pillars, sluices)
+    const isBuildableTile = (k: ReturnType<SanctuaryMap['getTile']>) =>
+      k === 'stone' || k === 'plaza' || k === 'moss';
+
+    let tx = Math.floor(worldX / TILE_SIZE);
+    let ty = Math.floor(worldY / TILE_SIZE);
+    let px = (tx + 0.5) * TILE_SIZE;
+    let py = (ty + 0.5) * TILE_SIZE;
+
+    if (!isBuildableTile(this.map.getTile(tx, ty))) {
+      const near = this.map.findNearestTile(worldX, worldY, isBuildableTile, 3);
+      if (!near) {
+        return { ok: false, reason: '水路や橋の上には設置できません。石畳や苔の上を選んでください' };
+      }
+      px = near.x;
+      py = near.y;
+    }
+
+    // Prevent placing right on top of the Central Ancient Core or overlapping another facility
+    if (Math.hypot(px - 480, py - 304) < 34) {
+      return { ok: false, reason: '中央の古代コアの真上には設置できません' };
+    }
+    if (this.facilities.some((f) => Math.hypot(f.x - px, f.y - py) < 34)) {
+      return { ok: false, reason: '他の施設に近すぎます。少し離して設置してください' };
+    }
+
+    const fac: FacilityInstance = {
+      id: `fac_${Date.now()}_${this.facSeq++}`,
+      kind,
+      x: px,
+      y: py,
+      activeTimer: 2.2,
+      pulseTimer: 2.0,
+      charge: 50,
+      interactions: 0,
+      lastSynergyLabel: '稼働準備完了',
+      builtDay: this.day,
+    };
+    this.facilities.push(fac);
+
+    this.effects.push({
+      x: px,
+      y: py - 4,
+      kind: 'pulse_cyan',
+      age: 0,
+      maxAge: 1.0,
+      radius: 32,
+      color: 'rgba(155, 232, 248, 0.78)',
+    });
+    this.audio.playInterventionTone('sluice');
+    this.logDiaryInternal(
+      `遺跡の一角に新しい施設『${def.name}』を据え付けた。${def.roleSummary}。`,
+      { dedupeKey: `build_fac_${kind}`, cooldownSec: 3 }
+    );
+    this.saveNow();
+    return { ok: true, facility: fac };
+  }
+
   public findRobotAtPixel(worldX: number, worldY: number, minHitRadius = 16): RobotInstance | null {
     let best: RobotInstance | null = null;
     let bestDist = Math.max(28, minHitRadius + 8);
@@ -599,6 +778,7 @@ export class EcosystemEngine {
       worldHeight: WORLD_HEIGHT,
       robots: this.robots,
       objects: this.objects,
+      facilities: this.facilities,
       isWalkableFor: (x, y, hab) => this.map.isWalkableFor(x, y, hab),
       findPathStep: (fx, fy, tx, ty, hab) => this.map.findPathStep(fx, fy, tx, ty, hab, activePontoons),
       getTileAtPixel: (x, y) => this.map.getTileAtPixel(x, y),
@@ -613,6 +793,19 @@ export class EcosystemEngine {
           const d = Math.hypot(o.x - x, o.y - y);
           if (d < bestD) {
             best = o;
+            bestD = d;
+          }
+        }
+        return best;
+      },
+      findNearestFacility: (x, y, pred, maxDist = 260) => {
+        let best: FacilityInstance | null = null;
+        let bestD = maxDist;
+        for (const f of this.facilities) {
+          if (!pred(f)) continue;
+          const d = Math.hypot(f.x - x, f.y - y);
+          if (d < bestD) {
+            best = f;
             bestD = d;
           }
         }
@@ -829,6 +1022,9 @@ export class EcosystemEngine {
       }
     }
 
+    // 5b. Update Ancient Ruin Facilities & Creature Synergies
+    updateFacilities(this.facilities, ctx, this.map.openGateCount);
+
     // 6. Update Visual Effects
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const fx = this.effects[i];
@@ -870,6 +1066,18 @@ export class EcosystemEngine {
     if (candidates.length === 0) return null;
     const water = this.map.waterRatio;
     const moss = this.map.mossRatio;
+
+    // Collect attracted species from built facilities!
+    const facilityAttracted = new Set<string>();
+    for (const fac of this.facilities) {
+      const def = FACILITY_MAP.get(fac.kind);
+      if (def) {
+        for (const spId of def.attractedSpecies) {
+          facilityAttracted.add(spId);
+        }
+      }
+    }
+
     const weights = candidates.map((sp) => {
       let w = 1.0;
       if (sp.habitat === 'water') {
@@ -879,6 +1087,9 @@ export class EcosystemEngine {
       }
       if (sp.id.includes('moss') || sp.id.includes('firefly') || sp.id.includes('spore') || sp.id.includes('trimmer')) {
         w *= moss >= 0.14 ? 1.55 : 0.85;
+      }
+      if (facilityAttracted.has(sp.id)) {
+        w *= 1.65;
       }
       // Gently favor species that currently have fewer active individuals so diversity flourishes!
       const activeCount = this.robots.filter((r) => r.speciesId === sp.id).length;
@@ -973,6 +1184,10 @@ export class EcosystemEngine {
   }
 
   private checkPhenomenonAndLegendaryVisitors(): void {
+    const hasObservatory = this.facilities.some((f) => f.kind === 'star_observatory');
+    const hasBelfry = this.facilities.some((f) => f.kind === 'chime_belfry');
+    const hasNursery = this.facilities.some((f) => f.kind === 'moss_nursery');
+
     // 1. Phenomenon Visitors (linked to active weather OR pre-dawn)
     const phenomCandidates = SPECIES_LIST.filter((sp) => {
       if (sp.tier !== 'phenomenon') return false;
@@ -984,8 +1199,9 @@ export class EcosystemEngine {
       return Boolean(sp.preferredWeather && sp.preferredWeather.includes(this.weather));
     });
 
+    const phenomChance = hasObservatory ? 0.72 : 0.58;
     for (const sp of phenomCandidates) {
-      if (this.rng() < 0.58) {
+      if (this.rng() < phenomChance) {
         const bot = this.spawnRobotNearHabitat(sp);
         if (bot) {
           const reason = sp.id === 'p04_dawn_dewcatcher' ? '朝明けの薄明かり' : WEATHER_LABELS[this.weather];
@@ -997,7 +1213,7 @@ export class EcosystemEngine {
       }
     }
 
-    // 2. True Legendary Species (Compound player environment + phenomenon + probability)
+    // 2. True Legendary Species (Compound player environment + phenomenon + facility synergy boost)
     // Legendary #1: l01_astral_observer -> Max Water (all 3 sluice gates open) + Meteor Shower Night
     if (
       SPECIES_MAP.has('l01_astral_observer') &&
@@ -1005,13 +1221,15 @@ export class EcosystemEngine {
       this.map.openGateCount === 3 &&
       this.weather === 'meteor_shower' &&
       this.timePhase === 'night' &&
-      this.rng() < 0.38
+      this.rng() < (hasObservatory ? 0.58 : 0.38)
     ) {
       const bot = this.spawnRobotAt('l01_astral_observer', 495, 290);
       if (bot) {
         this.audio.playLegendaryChime();
         this.logDiaryInternal(
-          '【希少個体確認】流星群の夜、満ちた水鏡の向こうに純白の天球儀機体『星読み観測機』が静かに舞い降りた！',
+          hasObservatory
+            ? '【希少個体確認】天体観測ドームの導きと流星群の夜が重なり、満ちた水鏡の向こうへ『星読み観測機』が静かに舞い降りた！'
+            : '【希少個体確認】流星群の夜、満ちた水鏡の向こうに純白の天球儀機体『星読み観測機』が静かに舞い降りた！',
           { isLegendary: true, speciesId: 'l01_astral_observer' }
         );
       }
@@ -1025,12 +1243,14 @@ export class EcosystemEngine {
           .filter((sp): sp is SpeciesDefinition => Boolean(sp && sp.tier === 'large'))
           .map((sp) => sp.id)
       );
-      if (distinctLarge.size >= 3 && this.weather === 'magnetic_storm' && this.rng() < 0.38) {
+      if (distinctLarge.size >= 3 && this.weather === 'magnetic_storm' && this.rng() < (hasBelfry ? 0.58 : 0.38)) {
         const bot = this.spawnRobotAt('l02_crystal_tuner', 480, 290);
         if (bot) {
           this.audio.playLegendaryChime();
           this.logDiaryInternal(
-            '【希少個体確認】大型機たちの共鳴と磁気嵐が重なり、黄金の音叉を纏う『古代結晶の調律機』が中央広場へ顕現した！',
+            hasBelfry
+              ? '【希少個体確認】共鳴鐘楼の和音と大型機たちの波、磁気嵐が響き合い、黄金の音叉『古代結晶の調律機』が顕現した！'
+              : '【希少個体確認】大型機たちの共鳴と磁気嵐が重なり、黄金の音叉を纏う『古代結晶の調律機』が中央広場へ顕現した！',
             { isLegendary: true, speciesId: 'l02_crystal_tuner' }
           );
         }
@@ -1044,13 +1264,15 @@ export class EcosystemEngine {
       this.day >= 30 &&
       this.robots.length >= 20 &&
       this.weather === 'rain' &&
-      this.rng() < 0.36
+      this.rng() < (hasNursery ? 0.56 : 0.36)
     ) {
       const bot = this.spawnRobotAt('l03_primordial_warden', 480, 260);
       if (bot) {
         this.audio.playLegendaryChime();
         this.logDiaryInternal(
-          '【希少個体確認】永く穏やかに保たれた箱庭のにわか雨の中、花を冠した巨躯『苔むした原初の番人』が静かに歩み出た！',
+          hasNursery
+            ? '【希少個体確認】発光草の苗床が育む緑とにわか雨に導かれ、花を冠した巨躯『苔むした原初の番人』が静かに歩み出た！'
+            : '【希少個体確認】永く穏やかに保たれた箱庭のにわか雨の中、花を冠した巨躯『苔むした原初の番人』が静かに歩み出た！',
           { isLegendary: true, speciesId: 'l03_primordial_warden' }
         );
       }
@@ -1064,7 +1286,7 @@ export class EcosystemEngine {
     ) {
       const towerCount = this.objects.filter((o) => o.kind === 'stone_tower').length;
       const relicCount = this.objects.filter((o) => o.kind.startsWith('relic_')).length;
-      if ((towerCount >= 4 || relicCount >= 2) && this.rng() < 0.38) {
+      if ((towerCount >= 4 || relicCount >= 2) && this.rng() < (hasObservatory ? 0.58 : 0.38)) {
         const bot = this.spawnRobotAt('l04_chrono_phoenix', 480, 250);
         if (bot) {
           this.audio.playLegendaryChime();

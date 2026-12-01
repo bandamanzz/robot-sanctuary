@@ -1,4 +1,4 @@
-import { handleCommonNeeds, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, stepAnim, visitSynergyFacility, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m15SandHourglass: SpeciesDefinition = {
@@ -21,6 +21,22 @@ export const m15SandHourglass: SpeciesDefinition = {
   undiscoveredHint: '石塔や結晶の近くで、金色の砂をさらさらと落としながら静かに時を刻む砂時計型の機体がいる。',
   updateBehavior(bot, ctx) {
     if (handleCommonNeeds(bot, this.baseSpeed, this.habitat, ctx)) return;
+
+    if (
+      visitSynergyFacility(
+        bot,
+        'star_observatory',
+        this.baseSpeed,
+        'land',
+        ctx,
+        '天体観測ドームへ星時同期に向かい中',
+        '天体観測ドームの傍らで金砂の時刻を同調中',
+        7.0,
+        20
+      )
+    ) {
+      return;
+    }
 
     bot.actionTimer -= ctx.dt;
     if (bot.actionTimer <= 0) {

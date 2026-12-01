@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, moveToward, stepAnim, visitSynergyFacility, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m06PrismBasker: SpeciesDefinition = {
@@ -29,6 +29,24 @@ export const m06PrismBasker: SpeciesDefinition = {
     }
 
     if (handleCommonNeeds(bot, this.baseSpeed, this.habitat, ctx)) return;
+
+    if (
+      (ctx.timePhase === 'day' || ctx.weather === 'solar_halo') &&
+      visitSynergyFacility(
+        bot,
+        'solar_pylon',
+        this.baseSpeed,
+        'land',
+        ctx,
+        '集光充電塔のそばへ光共鳴に移動中',
+        '集光充電塔の隣で花弁を開き光共鳴中',
+        9.0,
+        18
+      )
+    ) {
+      bot.energy = Math.min(100, bot.energy + ctx.dt * 9);
+      return;
+    }
 
     // Daytime solar basking on sunny plaza tiles!
     if (ctx.timePhase === 'day' && ctx.weather === 'clear') {

@@ -1,4 +1,4 @@
-import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, visitSynergyFacility, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m05MendWrench: SpeciesDefinition = {
@@ -111,6 +111,21 @@ export const m05MendWrench: SpeciesDefinition = {
     }
 
     bot.actionTimer = Math.max(0, bot.actionTimer - ctx.dt);
+    if (
+      visitSynergyFacility(
+        bot,
+        'tinker_workshop',
+        this.baseSpeed,
+        'land',
+        ctx,
+        '古代パーツ工房へ工具点検に移動中',
+        '古代パーツ工房の作業台で整備作業中',
+        7.5,
+        20
+      )
+    ) {
+      return;
+    }
     bot.statusText = '工具箱を揺らしながら整備巡回中';
     wander(bot, this.baseSpeed, 'land', ctx, 110);
     stepAnim(bot, ctx.dt, 5);

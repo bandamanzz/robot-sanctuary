@@ -1,6 +1,7 @@
 export interface LoadedAssets {
   tileset: HTMLImageElement;
   objects: HTMLImageElement;
+  facilities: HTMLImageElement;
   robots: Map<string, HTMLImageElement>;
 }
 
@@ -19,9 +20,10 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 export async function loadAllAssets(speciesIds: string[]): Promise<LoadedAssets> {
   const rawBase = import.meta.env.BASE_URL || './';
   const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-  const [tileset, objects] = await Promise.all([
+  const [tileset, objects, facilities] = await Promise.all([
     loadImage(`${base}assets/terrain/tileset.png`),
     loadImage(`${base}assets/objects/objects.png`),
+    loadImage(`${base}assets/facilities/facilities.png`),
   ]);
 
   const robots = new Map<string, HTMLImageElement>();
@@ -32,7 +34,7 @@ export async function loadAllAssets(speciesIds: string[]): Promise<LoadedAssets>
     })
   );
 
-  return { tileset, objects, robots };
+  return { tileset, objects, facilities, robots };
 }
 
 export function getRobotFrameMetrics(img: HTMLImageElement): { frameW: number; frameH: number; frameCount: number } {

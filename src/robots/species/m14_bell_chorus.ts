@@ -1,4 +1,4 @@
-import { handleCommonNeeds, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, stepAnim, visitSynergyFacility, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m14BellChorus: SpeciesDefinition = {
@@ -21,6 +21,22 @@ export const m14BellChorus: SpeciesDefinition = {
   undiscoveredHint: '広場を歩きながら小さな金色の鐘を揺らし、周囲のロボットをご機嫌にする機体がいる。',
   updateBehavior(bot, ctx) {
     if (handleCommonNeeds(bot, this.baseSpeed, this.habitat, ctx)) return;
+
+    if (
+      visitSynergyFacility(
+        bot,
+        'chime_belfry',
+        this.baseSpeed,
+        'land',
+        ctx,
+        '共鳴鐘楼の音色に誘われて移動中',
+        '共鳴鐘楼のそばで双鐘の合奏を披露中',
+        7.5,
+        18
+      )
+    ) {
+      return;
+    }
 
     bot.actionTimer -= ctx.dt;
     if (bot.actionTimer <= 0) {

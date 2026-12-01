@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, moveToward, stepAnim, visitSynergyFacility, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const m13VineTrimmer: SpeciesDefinition = {
@@ -21,6 +21,22 @@ export const m13VineTrimmer: SpeciesDefinition = {
   undiscoveredHint: '苔庭が豊かに広がってくると、大きな白いハサミを持った庭師機が手入れにやってくる。',
   updateBehavior(bot, ctx) {
     if (handleCommonNeeds(bot, this.baseSpeed, this.habitat, ctx)) return;
+
+    if (
+      visitSynergyFacility(
+        bot,
+        'moss_nursery',
+        this.baseSpeed,
+        'land',
+        ctx,
+        '発光草の苗床を手入れしに移動中',
+        '発光草の苗床のガラス覆いと新芽を剪定中',
+        6.5,
+        22
+      )
+    ) {
+      return;
+    }
 
     const mossSpot = ctx.findNearestTile(bot.x, bot.y, (t) => t === 'moss', 18);
     if (mossSpot && bot.actionTimer <= 0) {

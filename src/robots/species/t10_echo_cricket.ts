@@ -1,4 +1,4 @@
-import { handleCommonNeeds, moveToward, stepAnim, wander } from '../helpers';
+import { handleCommonNeeds, moveToward, stepAnim, visitSynergyFacility, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
 
 export const t10EchoCricket: SpeciesDefinition = {
@@ -22,6 +22,22 @@ export const t10EchoCricket: SpeciesDefinition = {
   updateBehavior(bot, ctx) {
     if (bot.carrierId) return;
     if (handleCommonNeeds(bot, this.baseSpeed, this.habitat, ctx)) return;
+
+    if (
+      visitSynergyFacility(
+        bot,
+        'chime_belfry',
+        this.baseSpeed,
+        this.habitat,
+        ctx,
+        '共鳴鐘楼の音色に惹かれて移動中',
+        '共鳴鐘楼のそばで羽を震わせ合奏中',
+        6.5,
+        24
+      )
+    ) {
+      return;
+    }
 
     if (ctx.timePhase === 'dusk' || ctx.timePhase === 'night') {
       bot.animFrame = 2;
@@ -48,16 +64,19 @@ export const t10EchoCricket: SpeciesDefinition = {
       return;
     }
 
-    const mossOrPillar = ctx.findNearestTile(bot.x, bot.y, (t) => t === 'moss' || t === 'pillar', 12);
-    if (mossOrPillar && Math.hypot(mossOrPillar.x - bot.x, mossOrPillar.y - bot.y) > 22) {
-      bot.statusText = '落ち着ける苔や石柱の陰へ移動中';
-      moveToward(bot, mossOrPillar.x, mossOrPillar.y, this.baseSpeed, 'land', ctx, 16);
-      stepAnim(bot, ctx.dt, 6);
-      return;
+    const curTile = ctx.getTileAtPixel(bot.x, bot.y);
+    if (curTile !== 'moss') {
+      const mossTile = ctx.findNearestTile(bot.x, bot.y, (t) => t === 'moss', 10);
+      if (mossTile && Math.hypot(mossTile.x - bot.x, mossTile.y - bot.y) > 44) {
+        bot.statusText = '落ち着ける苔の陰へ移動中';
+        moveToward(bot, mossTile.x, mossTile.y, this.baseSpeed, 'land', ctx, 18);
+        stepAnim(bot, ctx.dt, 6);
+        return;
+      }
     }
 
-    bot.statusText = '日陰の石畳を控えめに散策中';
-    wander(bot, this.baseSpeed * 0.8, 'land', ctx, 65);
+    bot.statusText = '日陰の苔地を控えめに散策中';
+    wander(bot, this.baseSpeed * 0.8, 'land', ctx, 55);
     stepAnim(bot, ctx.dt, 5);
   },
 };

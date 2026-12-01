@@ -25,6 +25,26 @@ export const m07WaterPitcher: SpeciesDefinition = {
     const waterLevel = typeof bot.memory.waterTank === 'number' ? bot.memory.waterTank : 0;
 
     if (waterLevel <= 5) {
+      const fountain = ctx.findNearestFacility(
+        bot.x,
+        bot.y,
+        (f) => f.kind === 'cooling_fountain' && !isTargetIgnored(bot, f.id),
+        240
+      );
+      if (fountain) {
+        bot.statusText = '冷却ミスト噴水へ水を汲みに行き中';
+        const near = moveToward(bot, fountain.x, fountain.y + 8, this.baseSpeed, 'land', ctx, 28);
+        if (bot.memory.unreachable === true) {
+          ignoreTargetTemporarily(bot, fountain.id, 14);
+        } else {
+          stepAnim(bot, ctx.dt, 5);
+          if (near) {
+            bot.memory.waterTank = 100;
+          }
+          return;
+        }
+      }
+
       const canal = ctx.findNearestTile(
         bot.x,
         bot.y,

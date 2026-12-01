@@ -2,7 +2,13 @@ import { getRobotFrameMetrics, getSilhouetteCanvas, type LoadedAssets } from '..
 import { SPECIES_LIST, SPECIES_MAP, TIER_LABELS } from '../robots/registry';
 import type { SanctuaryCanvasRenderer } from '../renderer/canvasRenderer';
 import type { EcosystemEngine } from '../simulation/ecosystemEngine';
-import type { DrawerMode, SpeciesTier, ToolMode } from '../types/simulation';
+import type { DrawerMode, FacilityKind, SpeciesTier, ToolMode } from '../types/simulation';
+import {
+  FACILITY_LIST,
+  FACILITY_MAP,
+  MAX_PER_FACILITY_KIND,
+  MAX_TOTAL_FACILITIES,
+} from '../world/facilities';
 import { TIME_PHASE_LABELS, WEATHER_LABELS } from '../world/weatherAndTime';
 
 interface ActivePointer {
@@ -17,8 +23,11 @@ export class SanctuaryUI {
   private assets: LoadedAssets;
 
   public activeTool: ToolMode = 'observe';
+  private selectedFacilityKind: FacilityKind = 'solar_pylon';
   private activeDrawer: DrawerMode = 'none';
   private dexFilter: 'all' | SpeciesTier = 'all';
+  private feedbackCueText: string | null = null;
+  private feedbackCueTimer = 0;
 
   // DOM Elements
   private dayPhaseEl!: HTMLElement;
@@ -29,13 +38,18 @@ export class SanctuaryUI {
   private toolCueEl!: HTMLElement;
   private viewportEl!: HTMLElement;
   private zoomResetBtn!: HTMLButtonElement;
+  private facilityPickerBarEl!: HTMLElement;
 
   private trackerPanelEl!: HTMLElement;
   private trackerCodeEl!: HTMLElement;
   private trackerNameEl!: HTMLElement;
+  private trackerLabel1El!: HTMLElement;
   private trackerStatusEl!: HTMLElement;
-  private trackerEnergyEl!: HTMLElement;
-  private trackerAgeEl!: HTMLElement;
+  private trackerLabel2El!: HTMLElement;
+  private trackerDetail2El!: HTMLElement;
+  private trackerRow3El!: HTMLElement;
+  private trackerSynergyEl!: HTMLElement;
+  private trackerFacilityActionsEl!: HTMLElement;
 
   private drawerBackdropEl!: HTMLElement;
   private drawerTitleEl!: HTMLElement;
@@ -47,6 +61,7 @@ export class SanctuaryUI {
   private speedButtons = new Map<number, HTMLButtonElement[]>();
   private toolButtons = new Map<ToolMode, HTMLButtonElement[]>();
   private drawerButtons = new Map<DrawerMode, HTMLButtonElement[]>();
+  private facilityPickButtons = new Map<FacilityKind, HTMLButtonElement>();
   private dexCanvases: Array<{ canvas: HTMLCanvasElement; speciesId: string; discovered: boolean }> = [];
   private dexAnimFrame = 0;
   private dexAnimTimer = 0;
@@ -125,6 +140,7 @@ export class SanctuaryUI {
             <button id="tool-sluice" class="bar-btn" data-tool="sluice">水門</button>
             <button id="tool-crystal" class="bar-btn" data-tool="crystal">結晶投下</button>
             <button id="tool-part" class="bar-btn" data-tool="part">パーツ配置</button>
+            <button id="tool-facility" class="bar-btn" data-tool="facility">施設設置</button>
           </div>
 
           <div class="btn-group" role="group" aria-label="環境音">
@@ -154,13 +170,19 @@ export class SanctuaryUI {
               <span class="tracker-code" id="tracker-code">ANT-01</span>
               <span class="tracker-name" id="tracker-name">行進アリ機</span>
             </div>
-            <button class="tracker-close" id="tracker-close" aria-label="追尾を解除" title="追尾を解除">×</button>
+            <button class="tracker-close" id="tracker-close" aria-label="選択を解除" title="選択を解除">×</button>
           </div>
           <div class="tracker-rows">
-            <span class="tracker-label">様子</span>
+            <span class="tracker-label" id="tracker-label-1">様子</span>
             <span class="tracker-val" id="tracker-status">巡回中</span>
-            <span class="tracker-label">電力 / 稼働</span>
-            <span class="tracker-val mono-num"><span id="tracker-energy">88%</span> / <span id="tracker-age">0.4日</span></span>
+            <span class="tracker-label" id="tracker-label-2">電力 / 稼働</span>
+            <span class="tracker-val mono-num" id="tracker-detail-2">88% / 0.4日</span>
+          </div>
+          <div class="tracker-synergy-note" id="tracker-row-3" hidden>
+            <span id="tracker-synergy"></span>
+          </div>
+          <div class="tracker-facility-actions" id="tracker-facility-actions" hidden>
+            <button class="bar-btn danger-btn tracker-dismantle-btn" id="tracker-remove-facility">この施設を撤去</button>
           </div>
         </aside>
 
@@ -168,6 +190,20 @@ export class SanctuaryUI {
           <button class="bar-btn sluice-pill-btn" id="quick-gate-0">北水門</button>
           <button class="bar-btn sluice-pill-btn" id="quick-gate-1">西水門</button>
           <button class="bar-btn sluice-pill-btn" id="quick-gate-2">東水門</button>
+        </div>
+
+        <div class="facility-picker-bar mini-hud-box" id="facility-picker-bar" hidden>
+          ${FACILITY_LIST.map(
+            (def) => `
+              <button class="bar-btn facility-pick-btn" id="fac-pick-${def.kind}" data-fac-kind="${def.kind}" title="${this.escapeHtml(def.name)}：${this.escapeHtml(def.roleSummary)}">
+                <canvas class="facility-pick-icon" data-fac-icon="${def.kind}" width="32" height="32"></canvas>
+                <span class="facility-pick-meta">
+                  <span class="facility-pick-name">${this.escapeHtml(def.shortName)}</span>
+                  <span class="facility-pick-count mono-num" data-fac-count="${def.kind}">0/${MAX_PER_FACILITY_KIND}</span>
+                </span>
+              </button>
+            `
+          ).join('')}
         </div>
 
         <div class="canvas-corner-controls">
@@ -189,10 +225,10 @@ export class SanctuaryUI {
         <button class="dock-btn" data-tool="sluice">水門</button>
         <button class="dock-btn" data-tool="crystal">結晶</button>
         <button class="dock-btn" data-tool="part">パーツ</button>
+        <button class="dock-btn" data-tool="facility">施設</button>
         <button class="dock-btn" data-drawer="encyclopedia">図鑑<span class="dock-sub mono-num dex-count-badge">0/0</span></button>
         <button class="dock-btn" data-drawer="diary">日記</button>
         <button class="dock-btn" data-drawer="stats">統計</button>
-        <button class="dock-btn danger-btn" data-reset-trigger="1">初期化</button>
       </nav>
 
       <div class="drawer-backdrop" id="drawer-backdrop" hidden>
@@ -231,13 +267,18 @@ export class SanctuaryUI {
     this.toolCueEl = root.querySelector('#tool-cue')!;
     this.viewportEl = root.querySelector('#viewport-stage')!;
     this.zoomResetBtn = root.querySelector<HTMLButtonElement>('#zoom-reset')!;
+    this.facilityPickerBarEl = root.querySelector('#facility-picker-bar')!;
 
     this.trackerPanelEl = root.querySelector('#tracker-panel')!;
     this.trackerCodeEl = root.querySelector('#tracker-code')!;
     this.trackerNameEl = root.querySelector('#tracker-name')!;
+    this.trackerLabel1El = root.querySelector('#tracker-label-1')!;
     this.trackerStatusEl = root.querySelector('#tracker-status')!;
-    this.trackerEnergyEl = root.querySelector('#tracker-energy')!;
-    this.trackerAgeEl = root.querySelector('#tracker-age')!;
+    this.trackerLabel2El = root.querySelector('#tracker-label-2')!;
+    this.trackerDetail2El = root.querySelector('#tracker-detail-2')!;
+    this.trackerRow3El = root.querySelector('#tracker-row-3')!;
+    this.trackerSynergyEl = root.querySelector('#tracker-synergy')!;
+    this.trackerFacilityActionsEl = root.querySelector('#tracker-facility-actions')!;
 
     this.drawerBackdropEl = root.querySelector('#drawer-backdrop')!;
     this.drawerTitleEl = root.querySelector('#drawer-title')!;
@@ -249,12 +290,32 @@ export class SanctuaryUI {
     for (const spd of [0, 1, 2, 5]) {
       this.speedButtons.set(spd, Array.from(root.querySelectorAll<HTMLButtonElement>(`[data-speed="${spd}"]`)));
     }
-    for (const tool of ['observe', 'sluice', 'crystal', 'part'] as ToolMode[]) {
+    for (const tool of ['observe', 'sluice', 'crystal', 'part', 'facility'] as ToolMode[]) {
       this.toolButtons.set(tool, Array.from(root.querySelectorAll<HTMLButtonElement>(`[data-tool="${tool}"]`)));
     }
     for (const drw of ['encyclopedia', 'diary', 'stats'] as DrawerMode[]) {
       this.drawerButtons.set(drw, Array.from(root.querySelectorAll<HTMLButtonElement>(`[data-drawer="${drw}"]`)));
     }
+    for (const def of FACILITY_LIST) {
+      const btn = root.querySelector<HTMLButtonElement>(`#fac-pick-${def.kind}`);
+      if (btn) this.facilityPickButtons.set(def.kind, btn);
+    }
+    this.paintFacilityIcons(root);
+  }
+
+  private paintFacilityIcons(scope: ParentNode): void {
+    const img = this.assets.facilities;
+    scope.querySelectorAll<HTMLCanvasElement>('[data-fac-icon]').forEach((canvas) => {
+      const kind = canvas.dataset.facIcon as FacilityKind;
+      const def = FACILITY_MAP.get(kind);
+      if (!def) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const sx = def.spriteIndex * 2 * 32;
+      ctx.drawImage(img, sx, 0, 32, 32, 0, 0, canvas.width, canvas.height);
+    });
   }
 
   private updateZoomLabel(): void {
@@ -277,12 +338,24 @@ export class SanctuaryUI {
       for (const btn of btns) {
         btn.addEventListener('click', () => {
           this.activeTool = tool;
+          this.feedbackCueText = null;
+          this.feedbackCueTimer = 0;
           if (this.activeDrawer !== 'none') {
             this.toggleDrawer('none');
           }
           this.syncControlStates();
         });
       }
+    }
+
+    // Facility picker buttons
+    for (const [kind, btn] of this.facilityPickButtons.entries()) {
+      btn.addEventListener('click', () => {
+        this.selectedFacilityKind = kind;
+        this.feedbackCueText = null;
+        this.feedbackCueTimer = 0;
+        this.syncControlStates();
+      });
     }
 
     // Quick sluice buttons
@@ -343,15 +416,25 @@ export class SanctuaryUI {
       this.syncControlStates();
       this.refreshTopStatus();
       this.refreshDiaryStrip();
+      this.updateTrackerHUD();
       if (this.activeDrawer !== 'none') {
         this.renderDrawerContent();
       }
     });
 
-    // Tracker close
+    // Tracker close & facility dismantle
     document.querySelector('#tracker-close')?.addEventListener('click', () => {
       this.engine.trackedRobotId = null;
+      this.engine.selectedFacilityId = null;
       this.trackerPanelEl.hidden = true;
+    });
+    document.querySelector('#tracker-remove-facility')?.addEventListener('click', () => {
+      if (this.engine.selectedFacilityId) {
+        this.engine.playerRemoveFacility(this.engine.selectedFacilityId);
+        this.syncControlStates();
+        this.refreshTopStatus();
+        this.updateTrackerHUD();
+      }
     });
 
     // Zoom controls
@@ -490,6 +573,7 @@ export class SanctuaryUI {
   private handleCanvasTap(clientX: number, clientY: number, isTouch: boolean): void {
     const world = this.renderer.screenToWorld(clientX, clientY);
     const touchWorldR = isTouch ? Math.max(22, this.renderer.cssRadiusToWorld(24)) : 16;
+    const facHitR = isTouch ? Math.max(24, this.renderer.cssRadiusToWorld(26)) : 20;
     const sluiceHitR = isTouch ? Math.max(36, this.renderer.cssRadiusToWorld(28)) : 34;
 
     if (this.activeTool === 'sluice') {
@@ -509,10 +593,45 @@ export class SanctuaryUI {
       return;
     }
 
-    // Observe mode: tap robot to follow, or tap directly on a sluice gate to toggle!
+    if (this.activeTool === 'facility') {
+      const existing = this.engine.findFacilityAtPixel(world.x, world.y, facHitR);
+      if (existing) {
+        const def = FACILITY_MAP.get(existing.kind);
+        this.engine.playerRemoveFacility(existing.id);
+        this.showFeedbackCue(`『${def ? def.name : '施設'}』を撤去しました`);
+        this.syncControlStates();
+        this.refreshTopStatus();
+        this.updateTrackerHUD();
+        return;
+      }
+      const res = this.engine.playerPlaceFacility(this.selectedFacilityKind, world.x, world.y);
+      if (!res.ok && res.reason) {
+        this.showFeedbackCue(res.reason);
+      } else if (res.ok && res.facility) {
+        const def = FACILITY_MAP.get(res.facility.kind);
+        this.engine.trackedRobotId = null;
+        this.engine.selectedFacilityId = res.facility.id;
+        this.showFeedbackCue(`『${def ? def.name : '施設'}』を設置しました（既存施設タップで撤去）`);
+        this.updateTrackerHUD();
+      }
+      this.syncControlStates();
+      this.refreshTopStatus();
+      return;
+    }
+
+    // Observe mode: tap robot to follow, or facility to inspect, or sluice/core to interact!
     const bot = this.engine.findRobotAtPixel(world.x, world.y, touchWorldR);
     if (bot) {
       this.engine.trackedRobotId = bot.id;
+      this.engine.selectedFacilityId = null;
+      this.updateTrackerHUD();
+      return;
+    }
+
+    const fac = this.engine.findFacilityAtPixel(world.x, world.y, facHitR);
+    if (fac) {
+      this.engine.trackedRobotId = null;
+      this.engine.selectedFacilityId = fac.id;
       this.updateTrackerHUD();
       return;
     }
@@ -529,7 +648,45 @@ export class SanctuaryUI {
     }
 
     this.engine.trackedRobotId = null;
+    this.engine.selectedFacilityId = null;
     this.trackerPanelEl.hidden = true;
+  }
+
+  private showFeedbackCue(text: string): void {
+    this.feedbackCueText = text;
+    this.feedbackCueTimer = 3.2;
+    this.updateToolCue();
+  }
+
+  private updateToolCue(): void {
+    if (this.feedbackCueText) {
+      this.toolCueEl.hidden = false;
+      this.toolCueEl.textContent = this.feedbackCueText;
+      this.toolCueEl.classList.add('is-feedback');
+      this.toolCueEl.classList.toggle('is-facility-cue', this.activeTool === 'facility');
+      return;
+    }
+    this.toolCueEl.classList.remove('is-feedback');
+    this.toolCueEl.classList.toggle('is-facility-cue', this.activeTool === 'facility');
+
+    if (this.activeTool === 'observe') {
+      this.toolCueEl.hidden = true;
+    } else if (this.activeTool === 'sluice') {
+      this.toolCueEl.hidden = false;
+      this.toolCueEl.textContent = '水門（または下の北・西・東水門ボタン）をタップして水位を調整';
+    } else if (this.activeTool === 'crystal') {
+      this.toolCueEl.hidden = false;
+      this.toolCueEl.textContent = '箱庭をタップして光のエネルギー結晶を投下';
+    } else if (this.activeTool === 'part') {
+      this.toolCueEl.hidden = false;
+      this.toolCueEl.textContent = '石畳や苔をタップして古代パーツを配置';
+    } else if (this.activeTool === 'facility') {
+      const def = FACILITY_MAP.get(this.selectedFacilityKind);
+      this.toolCueEl.hidden = false;
+      if (def) {
+        this.toolCueEl.textContent = `【${def.name}】${def.roleSummary}（連携：${def.synergyText}）｜地面で設置・施設タップで撤去 (${this.engine.facilities.length}/${MAX_TOTAL_FACILITIES})`;
+      }
+    }
   }
 
   private syncControlStates(): void {
@@ -550,6 +707,7 @@ export class SanctuaryUI {
     }
 
     this.viewportEl.classList.toggle('tool-action', this.activeTool !== 'observe');
+    this.viewportEl.classList.toggle('has-facility-picker', this.activeTool === 'facility');
 
     const sluiceBar = document.querySelector<HTMLElement>('#sluice-quick-bar');
     if (sluiceBar) {
@@ -563,19 +721,21 @@ export class SanctuaryUI {
       });
     }
 
-    if (this.activeTool === 'observe') {
-      this.toolCueEl.hidden = true;
-    } else if (this.activeTool === 'sluice') {
-      this.toolCueEl.hidden = false;
-      this.toolCueEl.textContent = '水門（または下の北・西・東水門ボタン）をタップして水位を調整';
-    } else if (this.activeTool === 'crystal') {
-      this.toolCueEl.hidden = false;
-      this.toolCueEl.textContent = '箱庭をタップして光のエネルギー結晶を投下';
-    } else if (this.activeTool === 'part') {
-      this.toolCueEl.hidden = false;
-      this.toolCueEl.textContent = '石畳や苔をタップして古代パーツを配置';
+    this.facilityPickerBarEl.hidden = this.activeTool !== 'facility';
+    for (const def of FACILITY_LIST) {
+      const btn = this.facilityPickButtons.get(def.kind);
+      if (!btn) continue;
+      btn.classList.toggle('is-active', this.selectedFacilityKind === def.kind);
+      const count = this.engine.facilities.filter((f) => f.kind === def.kind).length;
+      const badge = btn.querySelector<HTMLElement>(`[data-fac-count="${def.kind}"]`);
+      if (badge) {
+        badge.textContent = `${count}/${MAX_PER_FACILITY_KIND}`;
+        badge.classList.toggle('is-built', count > 0);
+      }
     }
 
+    this.updateToolCue();
+    this.updateTrackerHUD();
     this.syncDexButtonCount();
   }
 
@@ -588,6 +748,15 @@ export class SanctuaryUI {
   }
 
   public tickUI(realDt: number): void {
+    if (this.feedbackCueTimer > 0) {
+      this.feedbackCueTimer -= realDt;
+      if (this.feedbackCueTimer <= 0) {
+        this.feedbackCueTimer = 0;
+        this.feedbackCueText = null;
+        this.updateToolCue();
+      }
+    }
+
     this.uiRefreshTimer += realDt;
     if (this.uiRefreshTimer >= 0.35) {
       this.uiRefreshTimer = 0;
@@ -612,7 +781,7 @@ export class SanctuaryUI {
 
     const waterPct = Math.round(this.engine.map.waterRatio * 100);
     const openGates = this.engine.map.openGateCount;
-    this.diarySummaryEl.textContent = `稼働 ${this.engine.robots.length}機 | 水面積 ${waterPct}% | 水門 ${openGates}/3開`;
+    this.diarySummaryEl.textContent = `稼働 ${this.engine.robots.length}機 | 施設 ${this.engine.facilities.length}/${MAX_TOTAL_FACILITIES} | 水面積 ${waterPct}% | 水門 ${openGates}/3開`;
   }
 
   private refreshDiaryStrip(): void {
@@ -632,23 +801,53 @@ export class SanctuaryUI {
   }
 
   private updateTrackerHUD(): void {
-    if (!this.engine.trackedRobotId) {
+    if (this.activeTool === 'facility') {
       this.trackerPanelEl.hidden = true;
       return;
     }
-    const bot = this.engine.robots.find((r) => r.id === this.engine.trackedRobotId);
-    if (!bot) {
-      this.engine.trackedRobotId = null;
-      this.trackerPanelEl.hidden = true;
-      return;
+
+    if (this.engine.trackedRobotId) {
+      const bot = this.engine.robots.find((r) => r.id === this.engine.trackedRobotId);
+      if (!bot) {
+        this.engine.trackedRobotId = null;
+      } else {
+        const sp = SPECIES_MAP.get(bot.speciesId);
+        this.trackerPanelEl.hidden = false;
+        this.trackerCodeEl.classList.remove('is-facility');
+        this.trackerCodeEl.textContent = bot.uid;
+        this.trackerNameEl.textContent = sp ? sp.name : bot.speciesId;
+        this.trackerLabel1El.textContent = '様子';
+        this.trackerStatusEl.textContent = bot.statusText;
+        this.trackerLabel2El.textContent = '電力 / 稼働';
+        this.trackerDetail2El.textContent = `${Math.round(bot.energy)}% / ${bot.ageDays.toFixed(1)}日`;
+        this.trackerRow3El.hidden = true;
+        this.trackerFacilityActionsEl.hidden = true;
+        return;
+      }
     }
-    const sp = SPECIES_MAP.get(bot.speciesId);
-    this.trackerPanelEl.hidden = false;
-    this.trackerCodeEl.textContent = bot.uid;
-    this.trackerNameEl.textContent = sp ? sp.name : bot.speciesId;
-    this.trackerStatusEl.textContent = bot.statusText;
-    this.trackerEnergyEl.textContent = `${Math.round(bot.energy)}%`;
-    this.trackerAgeEl.textContent = `${bot.ageDays.toFixed(1)}日`;
+
+    if (this.engine.selectedFacilityId) {
+      const fac = this.engine.facilities.find((f) => f.id === this.engine.selectedFacilityId);
+      if (!fac) {
+        this.engine.selectedFacilityId = null;
+      } else {
+        const def = FACILITY_MAP.get(fac.kind);
+        this.trackerPanelEl.hidden = false;
+        this.trackerCodeEl.classList.add('is-facility');
+        this.trackerCodeEl.textContent = `施設・${def ? def.shortName : fac.kind}`;
+        this.trackerNameEl.textContent = def ? def.name : fac.kind;
+        this.trackerLabel1El.textContent = '状態';
+        this.trackerStatusEl.textContent = fac.lastSynergyLabel;
+        this.trackerLabel2El.textContent = '連携 / 設置';
+        this.trackerDetail2El.textContent = `${fac.interactions}回 / ${fac.builtDay}日目`;
+        this.trackerRow3El.hidden = false;
+        this.trackerSynergyEl.textContent = def ? `${def.roleSummary}。${def.synergyText}` : '';
+        this.trackerFacilityActionsEl.hidden = false;
+        return;
+      }
+    }
+
+    this.trackerPanelEl.hidden = true;
   }
 
   private toggleDrawer(mode: DrawerMode): void {
@@ -816,6 +1015,26 @@ export class SanctuaryUI {
     const relicCount = this.engine.objects.filter((o) => o.kind.startsWith('relic_')).length;
     const towerCount = this.engine.objects.filter((o) => o.kind === 'stone_tower').length;
 
+    const facilityCardsHtml = FACILITY_LIST.map((def) => {
+      const builtList = this.engine.facilities.filter((f) => f.kind === def.kind);
+      const totalSynergies = builtList.reduce((acc, f) => acc + f.interactions, 0);
+      return `
+        <article class="stats-fac-card ${builtList.length > 0 ? 'is-built' : ''}">
+          <div class="stats-fac-icon-box">
+            <canvas class="stats-fac-canvas" data-fac-icon="${def.kind}" width="32" height="32"></canvas>
+          </div>
+          <div class="stats-fac-info">
+            <div class="stats-fac-head">
+              <span class="stats-fac-name">${this.escapeHtml(def.name)}</span>
+              <span class="mono-num stats-fac-count">${builtList.length}/${MAX_PER_FACILITY_KIND}基・連携${totalSynergies}回</span>
+            </div>
+            <p class="stats-fac-role">${this.escapeHtml(def.roleSummary)}</p>
+            <p class="stats-fac-synergy">連携：${this.escapeHtml(def.synergyText)}</p>
+          </div>
+        </article>
+      `;
+    }).join('');
+
     this.drawerBodyEl.innerHTML = `
       <div class="stats-section">
         <div class="stats-heading">現在の箱庭サマリー</div>
@@ -855,10 +1074,15 @@ export class SanctuaryUI {
             <div class="stats-kv-value">${large + special}機</div>
           </div>
           <div class="stats-kv-cell">
-            <div class="stats-kv-label">石塔 / 希少結晶</div>
-            <div class="stats-kv-value">${towerCount}基 / ${relicCount}個</div>
+            <div class="stats-kv-label">施設 / 石塔 / 希少結晶</div>
+            <div class="stats-kv-value">${this.engine.facilities.length}/${MAX_TOTAL_FACILITIES}・${towerCount}・${relicCount}</div>
           </div>
         </div>
+      </div>
+
+      <div class="stats-section">
+        <div class="stats-heading">古代施設と機械生命体の連携一覧（設置中 ${this.engine.facilities.length}/${MAX_TOTAL_FACILITIES}基）</div>
+        <div class="stats-fac-grid">${facilityCardsHtml}</div>
       </div>
 
       <div class="stats-section">
@@ -871,7 +1095,18 @@ export class SanctuaryUI {
           <span><i class="legend-swatch" style="background:#62b6cb"></i>水面積 (%)</span>
         </div>
       </div>
+
+      <div class="stats-section stats-footer-actions">
+        <button class="bar-btn danger-btn stats-reset-btn" id="stats-reset-trigger">箱庭の記録を初期化する</button>
+      </div>
     `;
+
+    this.paintFacilityIcons(this.drawerBodyEl);
+
+    const resetBtn = this.drawerBodyEl.querySelector<HTMLButtonElement>('#stats-reset-trigger');
+    resetBtn?.addEventListener('click', () => {
+      this.confirmModalEl.hidden = false;
+    });
 
     const chartCanvas = this.drawerBodyEl.querySelector<HTMLCanvasElement>('#ecology-chart-canvas');
     if (chartCanvas) {

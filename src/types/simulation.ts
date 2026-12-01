@@ -32,9 +32,44 @@ export type WeatherEvent =
   | 'ancient_resonance'
   | 'crystal_bloom';
 
-export type ToolMode = 'observe' | 'sluice' | 'crystal' | 'part';
+export type ToolMode = 'observe' | 'sluice' | 'crystal' | 'part' | 'facility';
 
 export type DrawerMode = 'none' | 'encyclopedia' | 'diary' | 'stats';
+
+export type FacilityKind =
+  | 'solar_pylon'
+  | 'cooling_fountain'
+  | 'tinker_workshop'
+  | 'star_observatory'
+  | 'chime_belfry'
+  | 'moss_nursery';
+
+export interface FacilityInstance {
+  id: string;
+  kind: FacilityKind;
+  x: number;
+  y: number;
+  activeTimer: number; // >0 renders illuminated/active frame
+  pulseTimer: number;
+  charge: number; // 0..100 internal energy/activity
+  interactions: number; // cumulative creature synergy count
+  lastSynergyLabel: string;
+  builtDay: number;
+}
+
+export interface FacilityDefinition {
+  kind: FacilityKind;
+  spriteIndex: number; // 0..5 -> frame slot is spriteIndex*2 (+1 when active)
+  name: string;
+  shortName: string;
+  roleSummary: string;
+  synergyText: string;
+  synergySpecies: string[];
+  attractedSpecies: string[];
+  radius: number;
+  nightGlowColor?: string;
+  nightGlowRadius?: number;
+}
 
 export type WorldObjectKind =
   | 'energy_crystal'
@@ -149,6 +184,7 @@ export interface SimulationContext {
   readonly worldHeight: number;
   readonly robots: RobotInstance[];
   readonly objects: WorldObject[];
+  readonly facilities: FacilityInstance[];
   isWalkableFor: (x: number, y: number, habitat: HabitatType) => boolean;
   findPathStep: (
     fromX: number,
@@ -172,6 +208,12 @@ export interface SimulationContext {
     predicate: (obj: WorldObject) => boolean,
     maxDist?: number
   ) => WorldObject | null;
+  findNearestFacility: (
+    x: number,
+    y: number,
+    predicate: (fac: FacilityInstance) => boolean,
+    maxDist?: number
+  ) => FacilityInstance | null;
   findNearestRobot: (
     selfId: string,
     x: number,
@@ -191,7 +233,7 @@ export interface SimulationContext {
 export interface SpeciesDefinition {
   id: string;
   codePrefix: string;
-  dexNumber: number; // 1..40
+  dexNumber: number;
   name: string;
   subtitle: string;
   tier: SpeciesTier;
@@ -202,7 +244,7 @@ export interface SpeciesDefinition {
   shadowRy: number;
   baseSpeed: number;
   maxAgeDays: [number, number];
-  nightGlowColor: string; // subtle eye/core glow at night so figure never blurs into ground
+  nightGlowColor: string;
   preferredWeather?: WeatherEvent[];
   description: string;
   undiscoveredHint: string;
@@ -220,6 +262,7 @@ export interface SavedSanctuaryState {
   mossCoords: Array<[number, number]>;
   robots: RobotInstance[];
   objects: WorldObject[];
+  facilities?: FacilityInstance[];
   discovered: Record<string, DiscoveryRecord>;
   diary: DiaryEntry[];
   history: PopulationSnapshot[];

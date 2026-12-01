@@ -1,7 +1,8 @@
 import { getRobotFrameMetrics, type LoadedAssets } from '../assets/assetLoader';
 import { SPECIES_MAP } from '../robots/registry';
 import type { EcosystemEngine } from '../simulation/ecosystemEngine';
-import type { RobotInstance, TileKind, ToolMode, WorldObject, WorldObjectKind } from '../types/simulation';
+import type { FacilityInstance, RobotInstance, TileKind, ToolMode, WorldObject, WorldObjectKind } from '../types/simulation';
+import { FACILITY_MAP } from '../world/facilities';
 import { TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
 import { getAmbientTint } from '../world/weatherAndTime';
 
@@ -305,6 +306,20 @@ export class SanctuaryCanvasRenderer {
           ctx.fill();
         }
       }
+      // Illuminated facilities cast gentle ambient pools at night
+      for (const fac of engine.facilities) {
+        const def = FACILITY_MAP.get(fac.kind);
+        if (def && def.nightGlowColor && def.nightGlowRadius) {
+          const rad = def.nightGlowRadius + (fac.activeTimer > 0 ? 10 : 0);
+          const grad = ctx.createRadialGradient(fac.x, fac.y - 6, 4, fac.x, fac.y - 6, rad);
+          grad.addColorStop(0, def.nightGlowColor);
+          grad.addColorStop(1, 'rgba(255, 224, 140, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(fac.x, fac.y - 6, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
       // Lighthouse, Sun Chariot & Lantern guide bots illuminate wide warm circles at night!
       for (const bot of engine.robots) {
         if (
@@ -343,14 +358,18 @@ export class SanctuaryCanvasRenderer {
       ctx.restore();
     }
 
-    // 4. Depth-sort World Objects and Robots by ground Y coordinate
+    // 4. Depth-sort World Objects, Facilities, and Robots by ground Y coordinate
     type RenderItem =
       | { kind: 'obj'; y: number; obj: WorldObject }
+      | { kind: 'fac'; y: number; fac: FacilityInstance }
       | { kind: 'bot'; y: number; bot: RobotInstance };
 
     const items: RenderItem[] = [];
     for (const obj of engine.objects) {
       items.push({ kind: 'obj', y: obj.y, obj });
+    }
+    for (const fac of engine.facilities) {
+      items.push({ kind: 'fac', y: fac.y, fac });
     }
     for (const bot of engine.robots) {
       // Passengers on Ark Carrier render slightly after the carrier so they appear on top of its deck!
@@ -362,6 +381,8 @@ export class SanctuaryCanvasRenderer {
     for (const item of items) {
       if (item.kind === 'obj') {
         this.drawWorldObject(item.obj);
+      } else if (item.kind === 'fac') {
+        this.drawFacility(item.fac, engine.selectedFacilityId === item.fac.id, activeTool === 'facility');
       } else {
         this.drawRobot(item.bot, darkness, engine.trackedRobotId === item.bot.id);
       }
@@ -371,6 +392,54 @@ export class SanctuaryCanvasRenderer {
     this.drawWeatherOverlay(engine, realDt, originX, originY, viewW, viewH);
 
     ctx.restore();
+  }
+
+  private drawFacility(fac: FacilityInstance, isSelected: boolean, isFacilityTool: boolean): void {
+    const def = FACILITY_MAP.get(fac.kind);
+    if (!def) return;
+    const ctx = this.ctx;
+    const x = Math.round(fac.x);
+    const y = Math.round(fac.y);
+
+    // Subtle synergy area ring when selected or arranging facilities
+    if (isSelected || isFacilityTool) {
+      ctx.save();
+      ctx.strokeStyle = isSelected ? 'rgba(98, 182, 203, 0.55)' : 'rgba(235, 168, 58, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(x, y, def.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Soft elliptical architectural base shadow
+    ctx.fillStyle = 'rgba(8, 11, 16, 0.48)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 3, 13, 4.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp 32x32 pixel-art facility sprite (idle frame 0 or active frame 1)
+    const isActive = fac.activeTimer > 0;
+    const slot = def.spriteIndex * 2 + (isActive ? 1 : 0);
+    const drawX = x - 16;
+    const drawY = y - 26;
+    ctx.drawImage(this.assets.facilities, slot * 32, 0, 32, 32, drawX, drawY, 32, 32);
+
+    if (isSelected) {
+      const bx = drawX - 2;
+      const by = drawY - 2;
+      const bw = 36;
+      const bh = 36;
+      ctx.strokeStyle = '#62b6cb';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(bx, by + 5); ctx.lineTo(bx, by); ctx.lineTo(bx + 5, by);
+      ctx.moveTo(bx + bw - 5, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + 5);
+      ctx.moveTo(bx, by + bh - 5); ctx.lineTo(bx, by + bh); ctx.lineTo(bx + 5, by + bh);
+      ctx.moveTo(bx + bw - 5, by + bh); ctx.lineTo(bx + bw, by + bh); ctx.lineTo(bx + bw, by + bh - 5);
+      ctx.stroke();
+    }
   }
 
   private drawWorldObject(obj: WorldObject): void {

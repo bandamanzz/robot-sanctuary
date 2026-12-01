@@ -26,18 +26,19 @@ export const m16OrigamiCrane: SpeciesDefinition = {
     const hasPacket = bot.memory.hasPacket === true;
 
     if (!hasPacket) {
-      // Collect an energy packet from a Large Sovereign or the Central Ancient Core!
-      const donor = ctx.findNearestRobot(
-        bot.id,
-        bot.x,
-        bot.y,
-        (other) => other.speciesId.startsWith('g'),
-        280
-      );
-      const tx = donor ? donor.x : 480;
-      const ty = donor ? donor.y : 304;
-      bot.statusText = donor ? `${donor.uid} から空輸用エネルギーを受け取りに飛行中` : '古代コアへ補給包みを預かりに飛行中';
-      const arrived = moveToward(bot, tx, ty, this.baseSpeed, 'hover', ctx, 20);
+      // Collect an energy packet from a Solar Pylon, Large Sovereign, or the Central Ancient Core!
+      const pylon = ctx.findNearestFacility(bot.x, bot.y, (f) => f.kind === 'solar_pylon', 320);
+      const donor = !pylon
+        ? ctx.findNearestRobot(bot.id, bot.x, bot.y, (other) => other.speciesId.startsWith('g'), 280)
+        : null;
+      const tx = pylon ? pylon.x : donor ? donor.x : 480;
+      const ty = pylon ? pylon.y : donor ? donor.y : 304;
+      bot.statusText = pylon
+        ? '集光充電塔から空輸エネルギーを受け取りに飛行中'
+        : donor
+          ? `${donor.uid} から空輸用エネルギーを受け取りに飛行中`
+          : '古代コアへ補給包みを預かりに飛行中';
+      const arrived = moveToward(bot, tx, ty, this.baseSpeed, 'hover', ctx, 22);
       stepAnim(bot, ctx.dt, 6);
       if (arrived) {
         bot.memory.hasPacket = true;

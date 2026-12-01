@@ -1,4 +1,4 @@
-import type { HabitatType, RobotInstance, SimulationContext, WorldObject } from '../types/simulation';
+import type { FacilityKind, HabitatType, RobotInstance, SimulationContext, WorldObject } from '../types/simulation';
 
 export function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(bx - ax, by - ay);
@@ -195,6 +195,60 @@ export function wander(
   }
 }
 
+export function visitSynergyFacility(
+  bot: RobotInstance,
+  kind: FacilityKind,
+  speed: number,
+  habitat: HabitatType,
+  ctx: SimulationContext,
+  travelStatus: string,
+  activeStatus: string,
+  visitDuration = 6.5,
+  cooldownDuration = 22
+): boolean {
+  const facCd = typeof bot.memory.facVisitCd === 'number' ? bot.memory.facVisitCd : 0;
+  if (facCd > 0) {
+    bot.memory.facVisitCd = facCd - ctx.dt;
+    return false;
+  }
+
+  const stay = typeof bot.memory.facStay === 'number' ? bot.memory.facStay : 0;
+  const targetFac = ctx.findNearestFacility(
+    bot.x,
+    bot.y,
+    (f) => f.kind === kind && !isTargetIgnored(bot, f.id),
+    260
+  );
+  if (!targetFac) return false;
+
+  if (stay > 0) {
+    const nextStay = stay - ctx.dt;
+    bot.memory.facStay = nextStay;
+    bot.animFrame = 2;
+    bot.statusText = activeStatus;
+    if (nextStay <= 0) {
+      bot.memory.facVisitCd = cooldownDuration + ctx.rng() * 10;
+    }
+    return true;
+  }
+
+  const near = moveToward(bot, targetFac.x, targetFac.y + 8, speed, habitat, ctx, 24);
+  if (bot.memory.unreachable === true) {
+    ignoreTargetTemporarily(bot, targetFac.id, 14);
+    return false;
+  }
+  if (near) {
+    bot.memory.facStay = visitDuration;
+    bot.animFrame = 2;
+    bot.statusText = activeStatus;
+    return true;
+  }
+
+  bot.statusText = travelStatus;
+  stepAnim(bot, ctx.dt, 5);
+  return true;
+}
+
 export function handleCommonNeeds(
   bot: RobotInstance,
   speed: number,
@@ -219,8 +273,31 @@ export function handleCommonNeeds(
     return true;
   }
 
-  // 2. Seeking energy crystal or Ancient Core when energy is low (< 28%)
+  // 2. Seeking Solar Charging Pylon, Energy Crystal, or Ancient Core when energy is low (< 28%)
   if (bot.energy < 28) {
+    const pylon = ctx.findNearestFacility(
+      bot.x,
+      bot.y,
+      (f) => f.kind === 'solar_pylon' && !isTargetIgnored(bot, f.id),
+      260
+    );
+    if (pylon) {
+      bot.statusText = '集光充電塔のそばで無線充電中';
+      const near = moveToward(bot, pylon.x, pylon.y + 8, speed * 0.98, habitat, ctx, 28);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, pylon.id, 14);
+      } else {
+        stepAnim(bot, ctx.dt, 4.5);
+        if (near) {
+          bot.animFrame = 2;
+          bot.energy = Math.min(100, bot.energy + ctx.dt * 20);
+          bot.emote = 'spark';
+          bot.emoteTimer = 0.3;
+        }
+        return true;
+      }
+    }
+
     const crystal: WorldObject | null = ctx.findNearestObject(
       bot.x,
       bot.y,
@@ -259,8 +336,28 @@ export function handleCommonNeeds(
     return true;
   }
 
-  // 3. Seeking water edge cooling when overheated (> 74%)
+  // 3. Seeking Cooling Mist Fountain or water edge when overheated (> 74%)
   if (bot.heat > 74 && habitat !== 'water') {
+    const fountain = ctx.findNearestFacility(
+      bot.x,
+      bot.y,
+      (f) => f.kind === 'cooling_fountain' && !isTargetIgnored(bot, f.id),
+      240
+    );
+    if (fountain) {
+      bot.statusText = '冷却ミスト噴水で霧を浴びて冷却中';
+      const near = moveToward(bot, fountain.x, fountain.y + 8, speed, habitat, ctx, 30);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, fountain.id, 14);
+      } else {
+        stepAnim(bot, ctx.dt, 4.5);
+        if (near) {
+          bot.heat = Math.max(8, bot.heat - ctx.dt * 30);
+        }
+        return true;
+      }
+    }
+
     const waterPos = ctx.findNearestTile(
       bot.x,
       bot.y,
@@ -275,6 +372,30 @@ export function handleCommonNeeds(
         bot.heat = Math.max(10, bot.heat - ctx.dt * 24);
       }
       return true;
+    }
+  }
+
+  // 3b. Seeking Tinker Workshop for preventative tune-up when aged (> 66% lifespan)
+  if (bot.ageDays > bot.maxAgeDays * 0.66 && habitat === 'land') {
+    const shop = ctx.findNearestFacility(
+      bot.x,
+      bot.y,
+      (f) => f.kind === 'tinker_workshop' && !isTargetIgnored(bot, f.id),
+      220
+    );
+    if (shop) {
+      bot.statusText = '古代パーツ工房へ点検整備を受けに移動中';
+      const near = moveToward(bot, shop.x, shop.y + 8, speed * 0.92, habitat, ctx, 28);
+      if (bot.memory.unreachable === true) {
+        ignoreTargetTemporarily(bot, shop.id, 16);
+      } else {
+        stepAnim(bot, ctx.dt, 4.5);
+        if (near) {
+          bot.animFrame = 2;
+          bot.statusText = '古代パーツ工房で緩んだ部品を調整中';
+        }
+        return true;
+      }
     }
   }
 
