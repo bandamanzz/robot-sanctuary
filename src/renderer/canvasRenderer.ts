@@ -37,6 +37,14 @@ interface MeteorParticle {
   maxLife: number;
 }
 
+interface LegendaryTrailPoint {
+  x: number;
+  y: number;
+  hopZ: number;
+  age: number;
+  maxAge: number;
+}
+
 export class SanctuaryCanvasRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -50,6 +58,7 @@ export class SanctuaryCanvasRenderer {
   private initializedZoom = false;
   private animClock = 0;
   private meteors: MeteorParticle[] = [];
+  private legendaryTrails = new Map<string, { speciesId: string; points: LegendaryTrailPoint[]; sampleTimer: number }>();
 
   constructor(canvas: HTMLCanvasElement, assets: LoadedAssets) {
     this.canvas = canvas;
@@ -60,6 +69,12 @@ export class SanctuaryCanvasRenderer {
     this.ctx = context;
     this.assets = assets;
     this.resizeToContainer();
+  }
+
+  public focusWorldPoint(wx: number, wy: number): void {
+    this.camX = wx;
+    this.camY = wy;
+    this.clampCamera();
   }
 
   public get maxZoom(): number {
@@ -357,26 +372,120 @@ export class SanctuaryCanvasRenderer {
       }
     }
 
-    // 3. Render Floating Ripples & Pulse Rings
-    for (const fx of engine.effects) {
-      const t = fx.age / fx.maxAge;
-      const curR = Math.max(1, fx.radius * (0.25 + 0.75 * t));
+    // 2b. Master Collection Golden Emblem around Central Ancient Core when 52/52 complete
+    if (engine.getCollectionPerks().isComplete) {
       ctx.save();
-      ctx.globalAlpha = Math.max(0, 1 - t);
-      ctx.strokeStyle = fx.color;
-      ctx.lineWidth = fx.kind === 'star_ring' ? 1.5 : 1;
+      const rot = this.animClock * 0.45;
+      ctx.strokeStyle = 'rgba(255, 214, 102, 0.48)';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      if (fx.kind === 'ripple') {
-        ctx.ellipse(Math.round(fx.x), Math.round(fx.y), curR, curR * 0.52, 0, 0, Math.PI * 2);
-      } else {
-        ctx.arc(Math.round(fx.x), Math.round(fx.y), curR, 0, Math.PI * 2);
+      ctx.arc(480, 304, 30, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = rot + (i * Math.PI) / 4;
+        const x1 = 480 + Math.cos(a) * 26;
+        const y1 = 304 + Math.sin(a) * 26;
+        const x2 = 480 + Math.cos(a) * 35;
+        const y2 = 304 + Math.sin(a) * 35;
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
       }
       ctx.stroke();
       ctx.restore();
     }
 
-    // 3b. Ground-level Event Choreography (landing shadows, fissures, sluice foam surges)
+    // 3. Render Floating Ripples, Pulse Rings & Signature Legendary Shockwaves
+    for (const fx of engine.effects) {
+      const t = Math.max(0, Math.min(1, fx.age / Math.max(0.01, fx.maxAge)));
+      const curR = Math.max(1, fx.radius * (0.24 + 0.76 * t));
+      const cx = Math.round(fx.x);
+      const cy = Math.round(fx.y);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - t);
+      ctx.strokeStyle = fx.color;
+      ctx.lineWidth = fx.kind === 'star_ring' ? 1.5 : 1;
+
+      if (fx.kind === 'ripple') {
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, curR, curR * 0.52, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (fx.kind === 'astral_ring') {
+        // Star-compass double celestial ring with 4-point star spikes
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255, 232, 138, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR * 0.72, 0, Math.PI * 2);
+        const rot = t * 1.4;
+        for (let k = 0; k < 4; k++) {
+          const a = rot + (k * Math.PI) / 2;
+          ctx.moveTo(cx + Math.cos(a) * (curR * 0.55), cy + Math.sin(a) * (curR * 0.55));
+          ctx.lineTo(cx + Math.cos(a) * (curR + 7), cy + Math.sin(a) * (curR + 7));
+        }
+        ctx.stroke();
+      } else if (fx.kind === 'harmonic_wave') {
+        // Rotating golden hexagonal harmonic wave + dancing rim motes
+        ctx.lineWidth = 1.8;
+        const rot = t * 1.1;
+        ctx.beginPath();
+        for (let k = 0; k <= 6; k++) {
+          const a = rot + (k * Math.PI) / 3;
+          const px = cx + Math.cos(a) * curR;
+          const py = cy + Math.sin(a) * curR * 0.78;
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.fillStyle = '#fff0a8';
+        for (let k = 0; k < 6; k++) {
+          const a = rot + (k * Math.PI) / 3;
+          ctx.fillRect(Math.round(cx + Math.cos(a) * curR) - 1, Math.round(cy + Math.sin(a) * curR * 0.78) - 1, 2, 2);
+        }
+      } else if (fx.kind === 'verdant_bloom') {
+        // Lush emerald life ring with 6 orbiting blossom petals
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, curR, curR * 0.68, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        for (let k = 0; k < 6; k++) {
+          const a = t * 2.2 + (k * Math.PI) / 3;
+          const px = Math.round(cx + Math.cos(a) * curR);
+          const py = Math.round(cy + Math.sin(a) * curR * 0.68 - Math.sin(t * Math.PI) * 6);
+          ctx.fillStyle = k % 2 === 0 ? '#a8ffcb' : '#ffe399';
+          ctx.fillRect(px - 1, py - 1, 3, 2);
+        }
+      } else if (fx.kind === 'phoenix_burst') {
+        // Twin crimson-gold phoenix sunburst rings with radiating wing flares
+        ctx.lineWidth = 2.0;
+        ctx.strokeStyle = 'rgba(255, 114, 68, 0.92)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255, 224, 116, 0.9)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR * 0.68, 0, Math.PI * 2);
+        for (let k = 0; k < 8; k++) {
+          const a = t * 0.9 + (k * Math.PI) / 4;
+          ctx.moveTo(cx + Math.cos(a) * (curR * 0.65), cy + Math.sin(a) * (curR * 0.65));
+          ctx.lineTo(cx + Math.cos(a) * (curR + 6), cy + Math.sin(a) * (curR + 6));
+        }
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 3b. Ground-level Event Choreography & Legendary Signature Trails
     this.drawGroundEventActors(engine.eventActors);
+    this.updateAndDrawLegendaryTrails(engine.robots, realDt);
 
     // 4. Depth-sort World Objects, Facilities, and Robots by ground Y coordinate
     type RenderItem =
@@ -404,7 +513,7 @@ export class SanctuaryCanvasRenderer {
       } else if (item.kind === 'fac') {
         this.drawFacility(item.fac, engine.selectedFacilityId === item.fac.id, activeTool === 'facility');
       } else {
-        this.drawRobot(item.bot, darkness, engine.trackedRobotId === item.bot.id);
+        this.drawRobot(item.bot, darkness, engine.trackedRobotId === item.bot.id, engine.robots);
       }
     }
 
@@ -497,7 +606,312 @@ export class SanctuaryCanvasRenderer {
     ctx.drawImage(this.assets.objects, slot * 24, 0, 24, 24, x - 12, y - 16, 24, 24);
   }
 
-  private drawRobot(bot: RobotInstance, darkness: number, isTracked: boolean): void {
+  private updateAndDrawLegendaryTrails(robots: RobotInstance[], realDt: number): void {
+    const activeIds = new Set<string>();
+    const ctx = this.ctx;
+
+    for (const bot of robots) {
+      const sp = SPECIES_MAP.get(bot.speciesId);
+      if (!sp || sp.tier !== 'legendary') continue;
+      activeIds.add(bot.id);
+      let entry = this.legendaryTrails.get(bot.id);
+      if (!entry) {
+        entry = { speciesId: bot.speciesId, points: [], sampleTimer: 0 };
+        this.legendaryTrails.set(bot.id, entry);
+      }
+      entry.sampleTimer -= realDt;
+      if (entry.sampleTimer <= 0) {
+        entry.sampleTimer = 0.09;
+        entry.points.push({
+          x: bot.x,
+          y: bot.y,
+          hopZ: bot.hopZ,
+          age: 0,
+          maxAge: bot.speciesId === 'l03_primordial_warden' ? 2.2 : 1.75,
+        });
+        if (entry.points.length > 26) entry.points.shift();
+      }
+    }
+
+    for (const [id, entry] of this.legendaryTrails.entries()) {
+      for (let i = entry.points.length - 1; i >= 0; i--) {
+        entry.points[i].age += realDt;
+        if (entry.points[i].age >= entry.points[i].maxAge) {
+          entry.points.splice(i, 1);
+        }
+      }
+      if (!activeIds.has(id) && entry.points.length === 0) {
+        this.legendaryTrails.delete(id);
+        continue;
+      }
+      const pts = entry.points;
+      if (pts.length < 2) continue;
+
+      ctx.save();
+      if (entry.speciesId === 'l01_astral_observer') {
+        // Luminous constellation trail lines & twinkling star nodes
+        for (let i = 1; i < pts.length; i++) {
+          const p0 = pts[i - 1];
+          const p1 = pts[i];
+          const alpha = Math.max(0, 1 - p1.age / p1.maxAge);
+          ctx.strokeStyle = `rgba(165, 236, 255, ${(alpha * 0.58).toFixed(2)})`;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(Math.round(p0.x), Math.round(p0.y - 16 - p0.hopZ));
+          ctx.lineTo(Math.round(p1.x), Math.round(p1.y - 16 - p1.hopZ));
+          ctx.stroke();
+          if (i % 3 === 0) {
+            ctx.fillStyle = `rgba(255, 238, 152, ${(alpha * 0.92).toFixed(2)})`;
+            const sx = Math.round(p1.x);
+            const sy = Math.round(p1.y - 16 - p1.hopZ);
+            ctx.fillRect(sx - 1, sy - 1, 2, 2);
+          }
+        }
+      } else if (entry.speciesId === 'l02_crystal_tuner') {
+        // Golden harmonic resonance wave nodes trailing behind its figure-eight flight
+        for (let i = 0; i < pts.length; i += 2) {
+          const p = pts[i];
+          const alpha = Math.max(0, 1 - p.age / p.maxAge);
+          const r = 3 + (1 - alpha) * 9;
+          ctx.strokeStyle = `rgba(255, 214, 102, ${(alpha * 0.55).toFixed(2)})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(Math.round(p.x), Math.round(p.y - 14 - p.hopZ), r, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else if (entry.speciesId === 'l03_primordial_warden') {
+        // Drifting emerald & warm blossom petals rising from its footsteps
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          const t = p.age / p.maxAge;
+          const alpha = Math.max(0, 1 - t);
+          const ox = Math.sin(i * 2.1 + this.animClock * 3) * 8;
+          const oy = -t * 14;
+          ctx.fillStyle = i % 2 === 0
+            ? `rgba(148, 245, 186, ${(alpha * 0.85).toFixed(2)})`
+            : `rgba(255, 224, 148, ${(alpha * 0.85).toFixed(2)})`;
+          ctx.fillRect(Math.round(p.x + ox), Math.round(p.y + oy), 2, 2);
+        }
+      } else if (entry.speciesId === 'l04_chrono_phoenix') {
+        // Drifting crimson & molten-gold phoenix feather embers along its soaring wake
+        for (let i = 1; i < pts.length; i++) {
+          const p0 = pts[i - 1];
+          const p1 = pts[i];
+          const t = p1.age / p1.maxAge;
+          const alpha = Math.max(0, 1 - t);
+          ctx.strokeStyle = `rgba(255, 142, 68, ${(alpha * 0.58).toFixed(2)})`;
+          ctx.lineWidth = 2.0 * alpha + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(Math.round(p0.x), Math.round(p0.y - 18 - p0.hopZ));
+          ctx.lineTo(Math.round(p1.x), Math.round(p1.y - 18 - p1.hopZ));
+          ctx.stroke();
+          if (i % 2 === 0) {
+            const driftX = Math.sin(i * 1.9 + this.animClock * 4.5) * 7;
+            const driftY = Math.cos(i * 1.3 + this.animClock * 3.5) * 4 + t * 8;
+            ctx.fillStyle = i % 4 === 0
+              ? `rgba(255, 232, 128, ${(alpha * 0.95).toFixed(2)})`
+              : `rgba(255, 108, 72, ${(alpha * 0.92).toFixed(2)})`;
+            ctx.fillRect(
+              Math.round(p1.x + driftX),
+              Math.round(p1.y - 16 - p1.hopZ + driftY),
+              3,
+              2
+            );
+          }
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawLegendaryAuraUnder(
+    bot: RobotInstance,
+    gx: number,
+    gy: number,
+    lift: number,
+    allRobots: RobotInstance[]
+  ): void {
+    const ctx = this.ctx;
+    const cy = gy - 20 - lift;
+    const burst = typeof bot.memory.auraBurst === 'number' ? bot.memory.auraBurst : 0;
+
+    ctx.save();
+    if (bot.speciesId === 'l01_astral_observer') {
+      // Soft sapphire-gold celestial halo + tilted dual astrolabe rings behind sprite
+      const rad = 34 + burst * 12;
+      const grad = ctx.createRadialGradient(gx, cy, 4, gx, cy, rad);
+      grad.addColorStop(0, 'rgba(185, 240, 255, 0.36)');
+      grad.addColorStop(0.55, 'rgba(255, 224, 132, 0.16)');
+      grad.addColorStop(1, 'rgba(185, 240, 255, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(gx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(255, 228, 138, ${(0.55 + burst * 0.35).toFixed(2)})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(gx, cy, 28 + burst * 5, 11 + burst * 2, Math.sin(this.animClock * 0.9) * 0.32, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(155, 236, 255, ${(0.5 + burst * 0.35).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.ellipse(gx, cy, 24 + burst * 4, 16 + burst * 3, -this.animClock * 0.45, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (bot.speciesId === 'l02_crystal_tuner') {
+      // Rotating golden hexagonal harmonic mandala + live tuning filaments to nearby bots
+      const rad = 36 + burst * 14;
+      const grad = ctx.createRadialGradient(gx, cy, 4, gx, cy, rad);
+      grad.addColorStop(0, 'rgba(255, 224, 112, 0.38)');
+      grad.addColorStop(0.6, 'rgba(255, 184, 72, 0.14)');
+      grad.addColorStop(1, 'rgba(255, 184, 72, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(gx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+
+      const hexR = 26 + Math.sin(this.animClock * 3.2) * 2.5 + burst * 8;
+      const rot = this.animClock * 0.7;
+      ctx.strokeStyle = `rgba(255, 218, 102, ${(0.58 + burst * 0.35).toFixed(2)})`;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      for (let k = 0; k <= 6; k++) {
+        const a = rot + (k * Math.PI) / 3;
+        const px = gx + Math.cos(a) * hexR;
+        const py = cy + Math.sin(a) * hexR * 0.72;
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+
+      // Golden resonance filaments linking tuner to nearby energized robots during pulse
+      if (burst > 0.12) {
+        let linked = 0;
+        ctx.strokeStyle = `rgba(255, 232, 132, ${(burst * 0.68).toFixed(2)})`;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        for (const other of allRobots) {
+          if (other.id === bot.id) continue;
+          if (Math.hypot(other.x - bot.x, other.y - bot.y) < 135) {
+            ctx.moveTo(gx, cy);
+            ctx.lineTo(Math.round(other.x), Math.round(other.y - 8 - other.hopZ));
+            linked++;
+            if (linked >= 6) break;
+          }
+        }
+        ctx.stroke();
+      }
+    } else if (bot.speciesId === 'l03_primordial_warden') {
+      // Warm emerald sanctuary sunlight pool beneath sovereign feet + verdant ground halo
+      const rad = 38 + burst * 16;
+      const grad = ctx.createRadialGradient(gx, gy - 6, 4, gx, gy - 6, rad);
+      grad.addColorStop(0, 'rgba(155, 248, 192, 0.36)');
+      grad.addColorStop(0.55, 'rgba(255, 224, 140, 0.15)');
+      grad.addColorStop(1, 'rgba(155, 248, 192, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(gx, gy - 6, rad, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(148, 242, 186, ${(0.45 + burst * 0.4).toFixed(2)})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(gx, gy + 1, 24 + burst * 8, 10 + burst * 3, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (bot.speciesId === 'l04_chrono_phoenix') {
+      // Radiant crimson-gold heat shimmer + rotating golden Chrono-Dial halo behind its wings!
+      const rad = 40 + burst * 16;
+      const grad = ctx.createRadialGradient(gx, cy, 4, gx, cy, rad);
+      grad.addColorStop(0, 'rgba(255, 214, 96, 0.45)');
+      grad.addColorStop(0.5, 'rgba(255, 104, 62, 0.22)');
+      grad.addColorStop(1, 'rgba(255, 104, 62, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(gx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Golden Chrono-Dial ring & 12 ticks rotating gently behind wings
+      const dialR = 26 + burst * 5;
+      const rot = -this.animClock * 0.55;
+      ctx.strokeStyle = `rgba(255, 226, 122, ${(0.62 + burst * 0.3).toFixed(2)})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(gx, cy, dialR, 0, Math.PI * 2);
+      for (let t = 0; t < 12; t++) {
+        const a = rot + (t * Math.PI) / 6;
+        const inner = t % 3 === 0 ? dialR - 5 : dialR - 3;
+        ctx.moveTo(gx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+        ctx.lineTo(gx + Math.cos(a) * dialR, cy + Math.sin(a) * dialR);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawLegendaryAuraOver(bot: RobotInstance, gx: number, gy: number, lift: number): void {
+    const ctx = this.ctx;
+    const cy = gy - 20 - lift;
+    const burst = typeof bot.memory.auraBurst === 'number' ? bot.memory.auraBurst : 0;
+
+    ctx.save();
+    if (bot.speciesId === 'l01_astral_observer') {
+      // 3 orbiting golden-white celestial stars circling in front of the astrolabe
+      for (let k = 0; k < 3; k++) {
+        const a = this.animClock * 1.9 + (k * Math.PI * 2) / 3;
+        const sx = Math.round(gx + Math.cos(a) * (27 + burst * 5));
+        const sy = Math.round(cy + Math.sin(a) * (12 + burst * 2));
+        ctx.fillStyle = k === 0 ? '#ffffff' : '#ffe384';
+        ctx.fillRect(sx - 1, sy, 3, 1);
+        ctx.fillRect(sx, sy - 1, 1, 3);
+      }
+    } else if (bot.speciesId === 'l02_crystal_tuner') {
+      // Pulsing golden tuning-fork soundwave arcs fanning left and right
+      const wavePhase = (this.animClock * 1.8) % 1;
+      const r1 = 18 + wavePhase * 16;
+      const alpha = (1 - wavePhase) * (0.65 + burst * 0.35);
+      ctx.strokeStyle = `rgba(255, 232, 134, ${alpha.toFixed(2)})`;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(gx, cy, r1, -0.55, 0.55);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(gx, cy, r1, Math.PI - 0.55, Math.PI + 0.55);
+      ctx.stroke();
+    } else if (bot.speciesId === 'l03_primordial_warden') {
+      // Floating emerald & pale-gold blossom sparkles drifting around its flower-crowned shoulders
+      for (let k = 0; k < 5; k++) {
+        const p = (this.animClock * 0.75 + k * 0.23) % 1;
+        const px = Math.round(gx + Math.sin(this.animClock * 1.8 + k * 1.7) * 18);
+        const py = Math.round(gy - 8 - p * 34);
+        const alpha = Math.sin(p * Math.PI) * 0.9;
+        ctx.fillStyle = k % 2 === 0
+          ? `rgba(165, 252, 200, ${alpha.toFixed(2)})`
+          : `rgba(255, 232, 152, ${alpha.toFixed(2)})`;
+        ctx.fillRect(px, py, 2, 2);
+      }
+    } else if (bot.speciesId === 'l04_chrono_phoenix') {
+      // Rising fiery gold-crimson spark motes shimmering off its sweeping wings
+      for (let k = 0; k < 6; k++) {
+        const p = (this.animClock * 1.45 + k * 0.19) % 1;
+        const side = k % 2 === 0 ? 1 : -1;
+        const px = Math.round(gx + side * (10 + p * 18) + Math.sin(this.animClock * 5 + k) * 3);
+        const py = Math.round(cy + 6 - p * 22);
+        const alpha = Math.sin(p * Math.PI) * 0.95;
+        ctx.fillStyle = k % 2 === 0
+          ? `rgba(255, 232, 128, ${alpha.toFixed(2)})`
+          : `rgba(255, 118, 68, ${alpha.toFixed(2)})`;
+        ctx.fillRect(px, py, 2, 2);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawRobot(
+    bot: RobotInstance,
+    darkness: number,
+    isTracked: boolean,
+    allRobots: RobotInstance[]
+  ): void {
     const sp = SPECIES_MAP.get(bot.speciesId);
     const img = this.assets.robots.get(bot.speciesId);
     if (!sp || !img) return;
@@ -525,6 +939,11 @@ export class SanctuaryCanvasRenderer {
         Math.PI * 2
       );
       ctx.fill();
+    }
+
+    // Bespoke mythic aura rendered behind True Legendary species!
+    if (sp.tier === 'legendary') {
+      this.drawLegendaryAuraUnder(bot, gx, gy, lift, allRobots);
     }
 
     // Subtle warm eye/core glow at night so figure visibility never drops
@@ -563,6 +982,11 @@ export class SanctuaryCanvasRenderer {
       );
     }
     ctx.restore();
+
+    // Foreground mythic sparkles / orbiting stars / harmonic arcs for True Legendary species!
+    if (sp.tier === 'legendary') {
+      this.drawLegendaryAuraOver(bot, gx, gy, lift);
+    }
 
     // Tracked robot subtle corner reticle
     if (isTracked) {

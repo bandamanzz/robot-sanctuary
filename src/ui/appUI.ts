@@ -4,11 +4,11 @@ import type { SanctuaryCanvasRenderer } from '../renderer/canvasRenderer';
 import type { EcosystemEngine } from '../simulation/ecosystemEngine';
 import type { DrawerMode, FacilityKind, SpeciesTier, ToolMode } from '../types/simulation';
 import {
-  FACILITY_LIST,
-  FACILITY_MAP,
-  MAX_PER_FACILITY_KIND,
-  MAX_TOTAL_FACILITIES,
-} from '../world/facilities';
+  COLLECTION_MILESTONES,
+  getLegendaryConditionChecks,
+  RELIC_DEFINITIONS,
+} from '../world/collectionRewards';
+import { FACILITY_LIST, FACILITY_MAP } from '../world/facilities';
 import { TIME_PHASE_LABELS, WEATHER_LABELS } from '../world/weatherAndTime';
 
 interface ActivePointer {
@@ -25,7 +25,7 @@ export class SanctuaryUI {
   public activeTool: ToolMode = 'observe';
   private selectedFacilityKind: FacilityKind = 'solar_pylon';
   private activeDrawer: DrawerMode = 'none';
-  private dexFilter: 'all' | SpeciesTier = 'all';
+  private dexFilter: 'all' | 'unfound' | SpeciesTier = 'all';
   private feedbackCueText: string | null = null;
   private feedbackCueTimer = 0;
 
@@ -40,6 +40,7 @@ export class SanctuaryUI {
   private eventBannerTagEl!: HTMLElement;
   private eventBannerTitleEl!: HTMLElement;
   private eventBannerSubEl!: HTMLElement;
+  private legendaryLivePillEl!: HTMLButtonElement;
   private viewportEl!: HTMLElement;
   private zoomResetBtn!: HTMLButtonElement;
   private facilityPickerBarEl!: HTMLElement;
@@ -183,6 +184,10 @@ export class SanctuaryUI {
           <div class="event-banner-sub" id="event-banner-sub">稲光と磁気放電が遺跡に落ち、全機体のアンテナが火花を上げて共鳴する</div>
         </div>
 
+        <button class="legendary-live-pill" id="legendary-live-pill" type="button" hidden>
+          ★ 希少種滞在中：星読み観測機（追尾）
+        </button>
+
         <aside class="tracker-panel" id="tracker-panel" hidden>
           <div class="tracker-head">
             <div class="tracker-title-wrap">
@@ -218,7 +223,7 @@ export class SanctuaryUI {
                 <canvas class="facility-pick-icon" data-fac-icon="${def.kind}" width="32" height="32"></canvas>
                 <span class="facility-pick-meta">
                   <span class="facility-pick-name">${this.escapeHtml(def.shortName)}</span>
-                  <span class="facility-pick-count mono-num" data-fac-count="${def.kind}">0/${MAX_PER_FACILITY_KIND}</span>
+                  <span class="facility-pick-count mono-num" data-fac-count="${def.kind}">0/${this.engine.maxPerFacilityKind}</span>
                 </span>
               </button>
             `
@@ -288,6 +293,7 @@ export class SanctuaryUI {
     this.eventBannerTagEl = root.querySelector('#event-banner-tag')!;
     this.eventBannerTitleEl = root.querySelector('#event-banner-title')!;
     this.eventBannerSubEl = root.querySelector('#event-banner-sub')!;
+    this.legendaryLivePillEl = root.querySelector<HTMLButtonElement>('#legendary-live-pill')!;
     this.viewportEl = root.querySelector('#viewport-stage')!;
     this.zoomResetBtn = root.querySelector<HTMLButtonElement>('#zoom-reset')!;
     this.facilityPickerBarEl = root.querySelector('#facility-picker-bar')!;
@@ -350,6 +356,20 @@ export class SanctuaryUI {
     this.weatherEl.addEventListener('click', () => {
       this.engine.showWeatherBanner(this.engine.weather);
       this.refreshEventBanner();
+    });
+
+    // Tapping the live legendary pill jumps straight to & tracks the visiting True Legendary!
+    this.legendaryLivePillEl.addEventListener('click', () => {
+      const actives = this.engine.getActiveLegendaryBots();
+      if (actives.length === 0) return;
+      const curIdx = actives.findIndex((b) => b.id === this.engine.trackedRobotId);
+      const nextBot = actives[(curIdx + 1) % actives.length];
+      this.activeTool = 'observe';
+      this.engine.trackedRobotId = nextBot.id;
+      this.engine.selectedFacilityId = null;
+      this.renderer.focusWorldPoint(nextBot.x, nextBot.y);
+      this.syncControlStates();
+      this.updateTrackerHUD();
     });
 
     // Speed buttons
@@ -713,7 +733,7 @@ export class SanctuaryUI {
       const def = FACILITY_MAP.get(this.selectedFacilityKind);
       this.toolCueEl.hidden = false;
       if (def) {
-        this.toolCueEl.textContent = `【${def.name}】${def.roleSummary}（連携：${def.synergyText}）｜地面で設置・施設タップで撤去 (${this.engine.facilities.length}/${MAX_TOTAL_FACILITIES})`;
+        this.toolCueEl.textContent = `【${def.name}】${def.roleSummary}（連携：${def.synergyText}）｜地面で設置・施設タップで撤去 (${this.engine.facilities.length}/${this.engine.maxTotalFacilities})`;
       }
     }
   }
@@ -750,6 +770,7 @@ export class SanctuaryUI {
       });
     }
 
+    const maxPerKind = this.engine.maxPerFacilityKind;
     this.facilityPickerBarEl.hidden = this.activeTool !== 'facility';
     for (const def of FACILITY_LIST) {
       const btn = this.facilityPickButtons.get(def.kind);
@@ -758,7 +779,7 @@ export class SanctuaryUI {
       const count = this.engine.facilities.filter((f) => f.kind === def.kind).length;
       const badge = btn.querySelector<HTMLElement>(`[data-fac-count="${def.kind}"]`);
       if (badge) {
-        badge.textContent = `${count}/${MAX_PER_FACILITY_KIND}`;
+        badge.textContent = `${count}/${maxPerKind}`;
         badge.classList.toggle('is-built', count > 0);
       }
     }
@@ -766,6 +787,7 @@ export class SanctuaryUI {
     this.updateToolCue();
     this.updateTrackerHUD();
     this.refreshEventBanner();
+    this.refreshLegendaryLivePill();
     this.syncDexButtonCount();
   }
 
@@ -779,7 +801,7 @@ export class SanctuaryUI {
 
     this.eventBannerEl.hidden = false;
     this.eventBannerEl.classList.toggle('is-offset-down', !this.toolCueEl.hidden);
-    this.eventBannerEl.classList.toggle('is-legendary', banner.kind === 'legendary');
+    this.eventBannerEl.classList.toggle('is-legendary', banner.kind === 'legendary' || banner.kind === 'milestone');
 
     if (this.lastBannerId !== banner.id) {
       this.lastBannerId = banner.id;
@@ -798,6 +820,20 @@ export class SanctuaryUI {
       opacity = Math.max(0, remain / 0.85);
     }
     this.eventBannerEl.style.opacity = opacity.toFixed(3);
+  }
+
+  private refreshLegendaryLivePill(): void {
+    const actives = this.engine.getActiveLegendaryBots();
+    if (actives.length === 0 || this.activeTool === 'facility') {
+      this.legendaryLivePillEl.hidden = true;
+      return;
+    }
+    const primary = actives[0];
+    const sp = SPECIES_MAP.get(primary.speciesId);
+    const name = sp ? sp.name : primary.speciesId;
+    const extra = actives.length > 1 ? ` 他${actives.length - 1}体` : '';
+    this.legendaryLivePillEl.hidden = false;
+    this.legendaryLivePillEl.textContent = `★ 希少種滞在中：${name}${extra}（タップで追尾）`;
   }
 
   private syncDexButtonCount(): void {
@@ -827,6 +863,7 @@ export class SanctuaryUI {
       this.uiRefreshTimer = 0;
       this.refreshTopStatus();
       this.updateTrackerHUD();
+      this.refreshLegendaryLivePill();
     }
 
     if (this.activeDrawer === 'encyclopedia' && this.dexCanvases.length > 0) {
@@ -846,7 +883,7 @@ export class SanctuaryUI {
 
     const waterPct = Math.round(this.engine.map.waterRatio * 100);
     const openGates = this.engine.map.openGateCount;
-    this.diarySummaryEl.textContent = `稼働 ${this.engine.robots.length}機 | 施設 ${this.engine.facilities.length}/${MAX_TOTAL_FACILITIES} | 水面積 ${waterPct}% | 水門 ${openGates}/3開`;
+    this.diarySummaryEl.textContent = `稼働 ${this.engine.robots.length}機 | 施設 ${this.engine.facilities.length}/${this.engine.maxTotalFacilities} | 水面積 ${waterPct}% | 水門 ${openGates}/3開`;
   }
 
   private refreshDiaryStrip(): void {
@@ -941,14 +978,19 @@ export class SanctuaryUI {
   }
 
   private renderEncyclopedia(): void {
-    const total = SPECIES_LIST.length;
-    const found = SPECIES_LIST.filter((s) => Boolean(this.engine.discovered[s.id])).length;
+    const perks = this.engine.getCollectionPerks();
+    const total = perks.totalCount;
+    const found = perks.foundCount;
+    const unfound = total - found;
+    const pct = Math.round((found / Math.max(1, total)) * 100);
+
     this.drawerTitleEl.textContent = '発見図鑑';
-    this.drawerSubtitleEl.textContent = `確認済み ${found} / 全${total}種`;
+    this.drawerSubtitleEl.textContent = `${perks.rankTitle}｜${found}/${total}種 (${pct}%)`;
 
     this.drawerFilterBarEl.hidden = false;
-    const tabs: Array<{ key: 'all' | SpeciesTier; label: string }> = [
+    const tabs: Array<{ key: 'all' | 'unfound' | SpeciesTier; label: string }> = [
       { key: 'all', label: `すべて (${total})` },
+      { key: 'unfound', label: `未発見 (${unfound})` },
       { key: 'tiny', label: `極小 (${SPECIES_LIST.filter((s) => s.tier === 'tiny').length})` },
       { key: 'medium', label: `中型 (${SPECIES_LIST.filter((s) => s.tier === 'medium').length})` },
       { key: 'large', label: `大型 (${SPECIES_LIST.filter((s) => s.tier === 'large').length})` },
@@ -965,46 +1007,202 @@ export class SanctuaryUI {
 
     this.drawerFilterBarEl.querySelectorAll<HTMLButtonElement>('[data-dex-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.dexFilter = (btn.dataset.dexFilter as 'all' | SpeciesTier) || 'all';
+        this.dexFilter = (btn.dataset.dexFilter as 'all' | 'unfound' | SpeciesTier) || 'all';
         this.renderEncyclopedia();
       });
     });
 
-    const filtered = SPECIES_LIST.filter((sp) => this.dexFilter === 'all' || sp.tier === this.dexFilter);
+    const filtered = SPECIES_LIST.filter((sp) => {
+      if (this.dexFilter === 'all') return true;
+      if (this.dexFilter === 'unfound') return !this.engine.discovered[sp.id];
+      return sp.tier === this.dexFilter;
+    });
 
-    this.drawerBodyEl.innerHTML = `<div class="dex-grid">${filtered
-      .map((sp) => {
-        const rec = this.engine.discovered[sp.id];
-        const isFound = Boolean(rec);
-        const noStr = `No.${String(sp.dexNumber).padStart(2, '0')}`;
-        const cellCls = [
-          'dex-cell',
-          isFound && sp.tier === 'legendary' ? 'is-legendary-discovered' : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        const tierCls = sp.tier === 'legendary' ? 'dex-tier-tag tier-legendary' : 'dex-tier-tag';
-        return `
-          <article class="${cellCls}">
-            <div class="dex-sprite-box">
-              <canvas class="dex-sprite-canvas" data-dex-sp="${sp.id}" width="64" height="64"></canvas>
-            </div>
-            <div class="dex-info">
-              <div class="dex-meta-line">
-                <span class="mono-num">${noStr}</span>
-                <span class="${tierCls}">${TIER_LABELS[sp.tier]}</span>
-              </div>
-              <div class="dex-name ${isFound ? '' : 'is-unknown'}">
-                ${isFound ? this.escapeHtml(sp.name) : '？？？？？'}
-              </div>
-              <p class="dex-desc ${isFound ? '' : 'is-hint'}">
-                ${isFound ? this.escapeHtml(sp.description) : `出現ヒント：${this.escapeHtml(sp.undiscoveredHint)}`}
-              </p>
-            </div>
-          </article>
-        `;
-      })
-      .join('')}</div>`;
+    const nextGoalHtml = perks.nextMilestone
+      ? `<span class="dex-next-goal">次の解放（あと<strong>${perks.nextMilestone.targetCount - found}種</strong>）：${this.escapeHtml(perks.nextMilestone.title)} — ${this.escapeHtml(perks.nextMilestone.rewardShort)}</span>`
+      : `<span class="dex-next-goal is-complete">★ 全52種コンプリート達成！すべての箱庭祝福・希少種招致が解放済み</span>`;
+
+    const milestonesHtml = COLLECTION_MILESTONES.map((m) => {
+      const done = found >= m.targetCount;
+      const isNext = perks.nextMilestone?.rank === m.rank;
+      const cls = ['dex-milestone-pill', done ? 'is-done' : '', isNext ? 'is-next' : ''].filter(Boolean).join(' ');
+      return `
+        <div class="${cls}" title="${this.escapeHtml(m.rewardDetail)}">
+          <span class="mono-num dex-ms-count">${done ? '✓' : '○'} ${m.targetCount}種</span>
+          <span class="dex-ms-reward">${this.escapeHtml(m.rewardShort)}</span>
+        </div>
+      `;
+    }).join('');
+
+    const relicsHtml = RELIC_DEFINITIONS.map((rel) => {
+      const hasRelic = Boolean(
+        this.engine.collectedRelics[rel.kind] || this.engine.objects.some((o) => o.kind === rel.kind)
+      );
+      return `
+        <div class="dex-relic-slot ${hasRelic ? 'is-owned' : ''}" style="--relic-accent:${rel.accent}" title="${this.escapeHtml(rel.speciesName)}の来訪証">
+          <canvas class="dex-relic-canvas" data-relic-slot="${rel.spriteSlot}" data-relic-owned="${hasRelic ? '1' : '0'}" width="24" height="24"></canvas>
+          <span class="dex-relic-name">${hasRelic ? this.escapeHtml(rel.name) : '未獲得の希少結晶'}</span>
+        </div>
+      `;
+    }).join('');
+
+    const envStateForLegendaries = {
+      day: this.engine.day,
+      timePhase: this.engine.timePhase,
+      weather: this.engine.weather,
+      openGateCount: this.engine.map.openGateCount,
+      robots: this.engine.robots,
+      objects: this.engine.objects,
+      facilities: this.engine.facilities,
+    };
+
+    const cardsHtml =
+      filtered.length === 0
+        ? `<div class="dex-empty-note">この条件に当てはまる未発見の機械生命体はいません。見事な収集率です！</div>`
+        : `<div class="dex-grid">${filtered
+            .map((sp) => {
+              const rec = this.engine.discovered[sp.id];
+              const isFound = Boolean(rec);
+              const liveBots = this.engine.robots.filter((r) => r.speciesId === sp.id);
+              const noStr = `No.${String(sp.dexNumber).padStart(2, '0')}`;
+              const cellCls = [
+                'dex-cell',
+                isFound && sp.tier === 'legendary' ? 'is-legendary-discovered' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const tierCls = sp.tier === 'legendary' ? 'dex-tier-tag tier-legendary' : 'dex-tier-tag';
+
+              // Live summoning checklist for the 4 True Legendaries
+              let condHtml = '';
+              if (sp.tier === 'legendary') {
+                const checks = getLegendaryConditionChecks(sp.id, envStateForLegendaries);
+                condHtml = `<div class="dex-cond-list">${checks
+                  .map(
+                    (c) =>
+                      `<span class="dex-cond-chip ${c.met ? 'is-met' : ''}">${c.met ? '✓' : '○'} ${this.escapeHtml(c.label)}</span>`
+                  )
+                  .join('')}</div>`;
+              }
+
+              // Action row for discovered species (Locate live bot / Invite unlocked at Rank III or Master)
+              let actionsHtml = '';
+              if (isFound) {
+                const canInvite = sp.tier === 'legendary' ? perks.canInviteLegendary : perks.canInviteFound;
+                const inviteLockHint =
+                  sp.tier === 'legendary' ? '52種コンプで解放' : '34種(Rank III)で解放';
+                const inviteLabel = canInvite
+                  ? this.engine.inviteCooldown > 0
+                    ? `待機 ${Math.ceil(this.engine.inviteCooldown)}s`
+                    : '来訪を促す'
+                  : inviteLockHint;
+                actionsHtml = `
+                  <div class="dex-card-actions">
+                    ${
+                      liveBots.length > 0
+                        ? `<button class="bar-btn dex-action-btn is-locate" data-dex-locate="${sp.id}">稼働${liveBots.length}機・探す</button>`
+                        : `<span class="dex-absent-tag">現在不在</span>`
+                    }
+                    <button class="bar-btn dex-action-btn ${canInvite ? 'is-invite' : 'is-locked'}" data-dex-invite="${sp.id}" ${canInvite ? '' : 'title="' + inviteLockHint + '"'}>${inviteLabel}</button>
+                  </div>
+                `;
+              }
+
+              return `
+                <article class="${cellCls}">
+                  <div class="dex-sprite-box">
+                    <canvas class="dex-sprite-canvas" data-dex-sp="${sp.id}" width="64" height="64"></canvas>
+                  </div>
+                  <div class="dex-info">
+                    <div class="dex-meta-line">
+                      <span class="mono-num">${noStr}</span>
+                      <span class="${tierCls}">${TIER_LABELS[sp.tier]}</span>
+                    </div>
+                    <div class="dex-name ${isFound ? '' : 'is-unknown'}">
+                      ${isFound ? this.escapeHtml(sp.name) : '？？？？？'}
+                    </div>
+                    <p class="dex-desc ${isFound ? '' : 'is-hint'}">
+                      ${isFound ? this.escapeHtml(sp.description) : `出現ヒント：${this.escapeHtml(sp.undiscoveredHint)}`}
+                    </p>
+                    ${condHtml}
+                    ${actionsHtml}
+                  </div>
+                </article>
+              `;
+            })
+            .join('')}</div>`;
+
+    this.drawerBodyEl.innerHTML = `
+      <section class="dex-progress-card">
+        <div class="dex-progress-top">
+          <div class="dex-rank-badge ${perks.isComplete ? 'is-complete' : ''}">${this.escapeHtml(perks.rankTitle)}</div>
+          <div class="mono-num dex-progress-num">${found} / ${total}種 (${pct}%)</div>
+        </div>
+        <div class="dex-progress-track">
+          <div class="dex-progress-fill" style="width:${pct}%"></div>
+        </div>
+        <div class="dex-goal-row">${nextGoalHtml}</div>
+        <div class="dex-milestones-grid">${milestonesHtml}</div>
+        <div class="dex-relics-row">
+          <span class="dex-relics-label">希少結晶コレクション</span>
+          <div class="dex-relics-slots">${relicsHtml}</div>
+        </div>
+        <div class="dex-feedback-line" id="dex-feedback-line" hidden></div>
+      </section>
+      ${cardsHtml}
+    `;
+
+    // Paint relic crystal sprites
+    this.drawerBodyEl.querySelectorAll<HTMLCanvasElement>('[data-relic-slot]').forEach((canvas) => {
+      const slot = Number(canvas.dataset.relicSlot || 9);
+      const owned = canvas.dataset.relicOwned === '1';
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, 24, 24);
+      ctx.save();
+      if (!owned) ctx.globalAlpha = 0.24;
+      ctx.drawImage(this.assets.objects, slot * 24, 0, 24, 24, 0, 0, 24, 24);
+      ctx.restore();
+    });
+
+    // Bind Locate button -> jump camera right to a live bot of that species!
+    this.drawerBodyEl.querySelectorAll<HTMLButtonElement>('[data-dex-locate]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const spId = btn.dataset.dexLocate!;
+        const live = this.engine.robots.find((r) => r.speciesId === spId);
+        if (!live) return;
+        this.activeTool = 'observe';
+        this.engine.trackedRobotId = live.id;
+        this.engine.selectedFacilityId = null;
+        this.renderer.focusWorldPoint(live.x, live.y);
+        this.toggleDrawer('none');
+        this.updateTrackerHUD();
+      });
+    });
+
+    // Bind Invite button -> invite favorite discovered species via Ancient Core!
+    this.drawerBodyEl.querySelectorAll<HTMLButtonElement>('[data-dex-invite]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const spId = btn.dataset.dexInvite!;
+        const res = this.engine.playerInviteSpecies(spId);
+        if (!res.ok) {
+          const fb = this.drawerBodyEl.querySelector<HTMLElement>('#dex-feedback-line');
+          if (fb && res.reason) {
+            fb.hidden = false;
+            fb.textContent = res.reason;
+          }
+          return;
+        }
+        if (res.bot) {
+          this.activeTool = 'observe';
+          this.renderer.focusWorldPoint(res.bot.x, res.bot.y);
+          this.toggleDrawer('none');
+          this.updateTrackerHUD();
+          this.refreshLegendaryLivePill();
+        }
+      });
+    });
 
     this.drawerBodyEl.querySelectorAll<HTMLCanvasElement>('[data-dex-sp]').forEach((canvas) => {
       const speciesId = canvas.dataset.dexSp!;
@@ -1065,7 +1263,10 @@ export class SanctuaryUI {
 
     const waterPct = Math.round(this.engine.map.waterRatio * 100);
     const mossPct = Math.round(this.engine.map.mossRatio * 100);
-    const foundCount = SPECIES_LIST.filter((s) => Boolean(this.engine.discovered[s.id])).length;
+    const perks = this.engine.getCollectionPerks();
+    const foundCount = perks.foundCount;
+    const maxTotalFac = perks.maxTotalFacilities;
+    const maxPerFac = perks.maxPerFacilityKind;
 
     let tiny = 0, medium = 0, large = 0, special = 0;
     for (const r of this.engine.robots) {
@@ -1077,7 +1278,7 @@ export class SanctuaryUI {
       else special++;
     }
 
-    const relicCount = this.engine.objects.filter((o) => o.kind.startsWith('relic_')).length;
+    const relicCount = Object.keys(this.engine.collectedRelics).filter((k) => this.engine.collectedRelics[k]).length;
     const towerCount = this.engine.objects.filter((o) => o.kind === 'stone_tower').length;
 
     const facilityCardsHtml = FACILITY_LIST.map((def) => {
@@ -1091,7 +1292,7 @@ export class SanctuaryUI {
           <div class="stats-fac-info">
             <div class="stats-fac-head">
               <span class="stats-fac-name">${this.escapeHtml(def.name)}</span>
-              <span class="mono-num stats-fac-count">${builtList.length}/${MAX_PER_FACILITY_KIND}基・連携${totalSynergies}回</span>
+              <span class="mono-num stats-fac-count">${builtList.length}/${maxPerFac}基・連携${totalSynergies}回</span>
             </div>
             <p class="stats-fac-role">${this.escapeHtml(def.roleSummary)}</p>
             <p class="stats-fac-synergy">連携：${this.escapeHtml(def.synergyText)}</p>
@@ -1102,7 +1303,7 @@ export class SanctuaryUI {
 
     this.drawerBodyEl.innerHTML = `
       <div class="stats-section">
-        <div class="stats-heading">現在の箱庭サマリー</div>
+        <div class="stats-heading">現在の箱庭サマリー（${this.escapeHtml(perks.rankTitle)}）</div>
         <div class="stats-kv-row">
           <div class="stats-kv-cell">
             <div class="stats-kv-label">稼働ロボット総数</div>
@@ -1140,13 +1341,13 @@ export class SanctuaryUI {
           </div>
           <div class="stats-kv-cell">
             <div class="stats-kv-label">施設 / 石塔 / 希少結晶</div>
-            <div class="stats-kv-value">${this.engine.facilities.length}/${MAX_TOTAL_FACILITIES}・${towerCount}・${relicCount}</div>
+            <div class="stats-kv-value">${this.engine.facilities.length}/${maxTotalFac}・${towerCount}・${relicCount}/4</div>
           </div>
         </div>
       </div>
 
       <div class="stats-section">
-        <div class="stats-heading">古代施設と機械生命体の連携一覧（設置中 ${this.engine.facilities.length}/${MAX_TOTAL_FACILITIES}基）</div>
+        <div class="stats-heading">古代施設と機械生命体の連携一覧（設置中 ${this.engine.facilities.length}/${maxTotalFac}基）</div>
         <div class="stats-fac-grid">${facilityCardsHtml}</div>
       </div>
 

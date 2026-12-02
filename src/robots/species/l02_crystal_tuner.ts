@@ -23,43 +23,54 @@ export const l02CrystalTuner: SpeciesDefinition = {
   updateBehavior(bot, ctx) {
     bot.energy = 100;
     bot.heat = 10;
-    bot.hopZ = 7 + Math.sin(bot.animTimer * 2.0) * 2.5;
+    bot.animTimer += ctx.dt;
+    bot.hopZ = 8 + Math.sin(bot.animTimer * 2.2) * 3;
 
-    if (bot.targetX === null || bot.targetY === null) {
-      bot.targetX = 360 + ctx.rng() * 240;
-      bot.targetY = 210 + ctx.rng() * 190;
+    const burst = typeof bot.memory.auraBurst === 'number' ? bot.memory.auraBurst : 0;
+    if (burst > 0) {
+      bot.memory.auraBurst = Math.max(0, burst - ctx.dt * 0.85);
     }
 
-    const arrived = moveToward(bot, bot.targetX, bot.targetY, this.baseSpeed, 'hover', ctx, 12);
-    if (arrived) {
-      bot.targetX = null;
-      bot.targetY = null;
-    }
+    // Figure-eight harmonic resonance dance centered around the courtyard (or nearest Chime Belfry)
+    const belfry = ctx.findNearestFacility(bot.x, bot.y, (f) => f.kind === 'chime_belfry', 360);
+    const cx = belfry ? belfry.x : 480;
+    const cy = belfry ? belfry.y : 304;
+    const phase = (typeof bot.memory.dancePhase === 'number' ? bot.memory.dancePhase : 0) + ctx.dt * 0.34;
+    bot.memory.dancePhase = phase;
+
+    const tx = cx + Math.sin(phase) * 145;
+    const ty = cy + Math.sin(phase * 2) * 72;
+    moveToward(bot, tx, ty, this.baseSpeed * 1.25, 'hover', ctx, 8);
 
     bot.actionTimer -= ctx.dt;
     if (bot.actionTimer <= 0) {
-      bot.actionTimer = 2.6;
+      bot.actionTimer = 2.8;
+      bot.memory.auraBurst = 1.0;
       bot.animFrame = 2;
       ctx.emitEffect({
         x: bot.x,
-        y: bot.y,
-        kind: 'star_ring',
-        maxAge: 1.4,
-        radius: 62,
-        color: 'rgba(255, 198, 74, 0.8)',
+        y: bot.y - bot.hopZ * 0.4,
+        kind: 'harmonic_wave',
+        maxAge: 1.5,
+        radius: 78,
+        color: 'rgba(255, 208, 92, 0.9)',
       });
       // Harmonize & recharge all robots in sanctuary!
       for (const other of ctx.robots) {
         if (other.id !== bot.id) {
-          other.energy = Math.min(100, other.energy + 18);
-          other.heat = Math.max(8, other.heat - 12);
+          other.energy = Math.min(100, other.energy + 20);
+          other.heat = Math.max(8, other.heat - 14);
+          if (Math.hypot(other.x - bot.x, other.y - bot.y) < 130) {
+            other.emote = 'note';
+            other.emoteTimer = 1.2;
+          }
         }
       }
-    } else if (bot.actionTimer < 2.0) {
-      stepAnim(bot, ctx.dt, 3.5);
+      bot.statusText = '六翼の黄金音叉を全開にし箱庭へ調律和音を響かせ中';
+    } else if (bot.actionTimer < 2.1) {
+      stepAnim(bot, ctx.dt, 3.8);
+      bot.statusText = '六翼の黄金音叉で八の字を描きながら波長を調律中';
     }
-
-    bot.statusText = '六翼の黄金音叉を共鳴させ箱庭全体の波長を調律中';
   },
   onDepart(bot, ctx) {
     const landSpot =

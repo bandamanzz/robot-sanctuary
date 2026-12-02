@@ -530,6 +530,34 @@ body {
   line-height: 1.4;
 }
 
+/* Live Visiting Legendary Quick-Focus Pill */
+.legendary-live-pill {
+  appearance: none;
+  position: absolute;
+  top: 12px;
+  right: max(12px, env(safe-area-inset-right));
+  background-color: rgba(26, 23, 15, 0.92);
+  border: 1px solid rgba(255, 209, 102, 0.72);
+  color: var(--accent-legendary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 5px 11px;
+  cursor: pointer;
+  touch-action: manipulation;
+  z-index: 12;
+  white-space: nowrap;
+  box-shadow: 0 0 14px rgba(255, 209, 102, 0.18);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+@media (hover: hover) {
+  .legendary-live-pill:hover {
+    background-color: rgba(44, 37, 20, 0.96);
+    border-color: #ffe38f;
+  }
+}
+
 /* Bottom Observation Diary Strip (1-2 quiet lines always visible, tappable) */
 .diary-strip {
   display: flex;
@@ -734,6 +762,241 @@ body {
 }
 
 .dex-desc.is-hint {
+  color: var(--text-muted);
+}
+
+/* Encyclopedia Collection Progress, Milestones, Relics & Card Actions */
+.dex-progress-card {
+  border: 1px solid var(--line-strong);
+  background-color: var(--bg-deep);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dex-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dex-rank-badge {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-teal);
+  letter-spacing: 0.03em;
+}
+
+.dex-rank-badge.is-complete {
+  color: var(--accent-legendary);
+}
+
+.dex-progress-num {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.dex-progress-track {
+  width: 100%;
+  height: 6px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--line-subtle);
+  overflow: hidden;
+}
+
+.dex-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #62b6cb, #ffd166);
+  transition: width 0.25s ease;
+}
+
+.dex-goal-row {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.dex-next-goal strong {
+  color: var(--accent-warm);
+}
+
+.dex-next-goal.is-complete {
+  color: var(--accent-legendary);
+  font-weight: 500;
+}
+
+.dex-milestones-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.dex-milestone-pill {
+  border: 1px solid var(--line-subtle);
+  background-color: var(--bg-panel);
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-muted);
+}
+
+.dex-milestone-pill.is-done {
+  border-color: rgba(118, 232, 200, 0.45);
+  background-color: rgba(118, 232, 200, 0.07);
+  color: var(--text-primary);
+}
+
+.dex-milestone-pill.is-next {
+  border-color: rgba(235, 168, 58, 0.6);
+  background-color: rgba(235, 168, 58, 0.08);
+}
+
+.dex-ms-count {
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.dex-milestone-pill.is-done .dex-ms-count {
+  color: #76e8c8;
+}
+
+.dex-milestone-pill.is-next .dex-ms-count {
+  color: var(--accent-warm);
+}
+
+.dex-ms-reward {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+.dex-relics-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.dex-relics-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.dex-relics-slots {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dex-relic-slot {
+  border: 1px solid var(--line-subtle);
+  background-color: var(--bg-panel);
+  padding: 5px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dex-relic-slot.is-owned {
+  border-color: var(--relic-accent, var(--accent-legendary));
+  background-color: rgba(255, 209, 102, 0.07);
+}
+
+.dex-relic-canvas {
+  width: 22px;
+  height: 22px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  flex-shrink: 0;
+}
+
+.dex-relic-name {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dex-relic-slot.is-owned .dex-relic-name {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.dex-feedback-line {
+  font-size: 11.5px;
+  color: var(--accent-warm);
+  border: 1px solid rgba(235, 168, 58, 0.45);
+  background-color: rgba(235, 168, 58, 0.08);
+  padding: 5px 8px;
+}
+
+.dex-empty-note {
+  border: 1px solid var(--line-subtle);
+  padding: 20px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.dex-cond-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.dex-cond-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-subtle);
+  background-color: var(--bg-deep);
+  color: var(--text-muted);
+}
+
+.dex-cond-chip.is-met {
+  border-color: rgba(118, 232, 200, 0.55);
+  color: #8cf2cf;
+  background-color: rgba(118, 232, 200, 0.09);
+}
+
+.dex-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.dex-action-btn {
+  border: 1px solid var(--line-subtle);
+  height: 24px;
+  padding: 0 8px;
+  font-size: 10.5px;
+}
+
+.dex-action-btn.is-locate {
+  border-color: rgba(98, 182, 203, 0.55);
+  color: var(--accent-teal);
+}
+
+.dex-action-btn.is-invite {
+  border-color: rgba(235, 168, 58, 0.6);
+  color: var(--accent-warm);
+}
+
+.dex-action-btn.is-locked {
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+
+.dex-absent-tag {
+  font-size: 10.5px;
   color: var(--text-muted);
 }
 
@@ -1202,6 +1465,19 @@ body {
     font-size: 11px;
   }
 
+  .legendary-live-pill {
+    top: auto;
+    right: auto;
+    left: max(8px, env(safe-area-inset-left));
+    bottom: 8px;
+    max-width: calc(100vw - 130px);
+    height: 36px;
+    padding: 0 9px;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* Full-width mobile sheet sitting cleanly between header and bottom dock */
   .drawer-backdrop {
     inset: calc(38px + env(safe-area-inset-top)) 0 calc(72px + env(safe-area-inset-bottom)) 0;
@@ -1230,6 +1506,24 @@ body {
 
   .drawer-body {
     padding: 10px 12px;
+  }
+
+  .dex-progress-card {
+    padding: 10px;
+  }
+
+  .dex-milestones-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dex-relics-slots {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dex-action-btn {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 11px;
   }
 
   .dex-grid {

@@ -25,22 +25,49 @@ export const l03PrimordialWarden: SpeciesDefinition = {
     bot.heat = 10;
     bot.memory.likesRain = true;
 
+    const burst = typeof bot.memory.auraBurst === 'number' ? bot.memory.auraBurst : 0;
+    if (burst > 0) {
+      bot.memory.auraBurst = Math.max(0, burst - ctx.dt * 0.7);
+    }
+
+    // Leave soft living moss & emerald step ripples beneath its heavy sovereign strides
+    const stepCd = (typeof bot.memory.stepMossCd === 'number' ? bot.memory.stepMossCd : 1.0) - ctx.dt;
+    if (stepCd <= 0) {
+      bot.memory.stepMossCd = 1.6;
+      if (ctx.mossRatio < 0.42) {
+        ctx.setMossAtPixel(bot.x, bot.y);
+      }
+      ctx.emitEffect({
+        x: bot.x,
+        y: bot.y + 2,
+        kind: 'ripple',
+        maxAge: 1.1,
+        radius: 26,
+        color: 'rgba(136, 236, 178, 0.65)',
+      });
+    } else {
+      bot.memory.stepMossCd = stepCd;
+    }
+
+    const pauseT = typeof bot.memory.bloomPause === 'number' ? bot.memory.bloomPause : 0;
     bot.actionTimer -= ctx.dt;
     if (bot.actionTimer <= 0) {
-      bot.actionTimer = 5.5;
+      bot.actionTimer = 4.6;
+      bot.memory.bloomPause = 1.3;
+      bot.memory.auraBurst = 1.0;
       bot.animFrame = 2;
       ctx.emitEffect({
         x: bot.x,
-        y: bot.y - 6,
-        kind: 'star_ring',
-        maxAge: 1.4,
-        radius: 52,
-        color: 'rgba(255, 214, 130, 0.72)',
+        y: bot.y - 4,
+        kind: 'verdant_bloom',
+        maxAge: 1.65,
+        radius: 72,
+        color: 'rgba(138, 242, 182, 0.88)',
       });
-      if (ctx.objects.filter((o) => o.kind === 'glow_herb').length < 16) {
+      if (ctx.objects.filter((o) => o.kind === 'glow_herb').length < 18) {
         ctx.spawnObject({
           kind: 'glow_herb',
-          x: bot.x - bot.facing * 14,
+          x: bot.x - bot.facing * 16,
           y: bot.y + 4,
           energy: 55,
           stage: 2,
@@ -48,19 +75,27 @@ export const l03PrimordialWarden: SpeciesDefinition = {
         });
       }
       for (const other of ctx.robots) {
-        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 95) {
+        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 120) {
           other.energy = 100;
-          other.ageDays = Math.max(0, other.ageDays - 2);
+          other.ageDays = Math.max(0, other.ageDays - 3);
           other.emote = 'heart';
-          other.emoteTimer = 1.2;
+          other.emoteTimer = 1.4;
         }
       }
-    } else if (bot.actionTimer < 4.5) {
-      stepAnim(bot, ctx.dt, 1.8);
+      bot.statusText = '手のひらの花を掲げて翠の生命波動を広げ中';
+      return;
     }
 
-    bot.statusText = '手のひらの小さな花を守りながら雨の箱庭を慈しみ巡回中';
-    wander(bot, this.baseSpeed, 'land', ctx, 130);
+    if (pauseT > 0) {
+      bot.memory.bloomPause = pauseT - ctx.dt;
+      bot.animFrame = 2;
+      bot.statusText = '手のひらの花を掲げて翠の生命波動を広げ中';
+      return;
+    }
+
+    stepAnim(bot, ctx.dt, 2.0);
+    bot.statusText = '足元に苔と緑を芽吹かせながら箱庭を慈しみ巡回中';
+    wander(bot, this.baseSpeed * 1.15, 'land', ctx, 145);
   },
   onDepart(bot, ctx) {
     const landSpot =

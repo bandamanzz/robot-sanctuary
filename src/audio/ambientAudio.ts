@@ -162,6 +162,27 @@ export class AmbientAudioEngine {
     });
   }
 
+  public playDiscoveryChime(isMilestone = false): void {
+    if (!this.enabled || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = isMilestone ? [523.25, 659.25, 783.99, 1046.5, 1318.51] : [659.25, 880.0, 1174.66];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const start = now + idx * (isMilestone ? 0.09 : 0.075);
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = isMilestone ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(isMilestone ? 0.08 : 0.055, start + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + (isMilestone ? 0.95 : 0.55));
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + (isMilestone ? 1.0 : 0.58));
+    });
+  }
+
   public playInterventionTone(kind: 'sluice' | 'crystal' | 'part'): void {
     if (!this.enabled || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;

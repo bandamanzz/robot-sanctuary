@@ -142,7 +142,18 @@ export interface SluiceGate {
 export interface FloatingEffect {
   x: number;
   y: number;
-  kind: 'ripple' | 'pulse_gold' | 'pulse_cyan' | 'spark' | 'note' | 'steam' | 'star_ring';
+  kind:
+    | 'ripple'
+    | 'pulse_gold'
+    | 'pulse_cyan'
+    | 'spark'
+    | 'note'
+    | 'steam'
+    | 'star_ring'
+    | 'astral_ring'
+    | 'harmonic_wave'
+    | 'verdant_bloom'
+    | 'phoenix_burst';
   age: number;
   maxAge: number;
   radius: number;
@@ -188,7 +199,7 @@ export interface ScreenFlashState {
 
 export interface EventBannerState {
   id: number;
-  kind: WeatherEvent | 'legendary';
+  kind: WeatherEvent | 'legendary' | 'discovery' | 'milestone';
   tag: string;
   title: string;
   subtitle: string;
@@ -311,6 +322,7 @@ export interface SavedSanctuaryState {
   robots: RobotInstance[];
   objects: WorldObject[];
   facilities?: FacilityInstance[];
+  collectedRelics?: Record<string, boolean>;
   discovered: Record<string, DiscoveryRecord>;
   diary: DiaryEntry[];
   history: PopulationSnapshot[];

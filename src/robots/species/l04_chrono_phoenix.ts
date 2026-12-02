@@ -23,45 +23,48 @@ export const l04ChronoPhoenix: SpeciesDefinition = {
   updateBehavior(bot, ctx) {
     bot.energy = 100;
     bot.heat = 15;
-    bot.hopZ = 11 + Math.sin(bot.animTimer * 2.4) * 3;
+    bot.animTimer += ctx.dt;
+    bot.hopZ = 12 + Math.sin(bot.animTimer * 2.8) * 4;
 
-    if (bot.targetX === null || bot.targetY === null) {
-      bot.targetX = 240 + ctx.rng() * 480;
-      bot.targetY = 140 + ctx.rng() * 320;
+    const burst = typeof bot.memory.auraBurst === 'number' ? bot.memory.auraBurst : 0;
+    if (burst > 0) {
+      bot.memory.auraBurst = Math.max(0, burst - ctx.dt * 0.85);
     }
 
-    const arrived = moveToward(bot, bot.targetX, bot.targetY, this.baseSpeed, 'hover', ctx, 14);
-    if (arrived) {
-      bot.targetX = null;
-      bot.targetY = null;
-    }
+    // Sweeping majestic phoenix circuit soaring high above the entire sanctuary
+    const angle = (typeof bot.memory.soarAngle === 'number' ? bot.memory.soarAngle : ctx.rng() * Math.PI * 2) + ctx.dt * 0.36;
+    bot.memory.soarAngle = angle;
+    const tx = 480 + Math.cos(angle) * 235 + Math.sin(angle * 2) * 35;
+    const ty = 304 + Math.sin(angle) * 140;
+    moveToward(bot, tx, ty, this.baseSpeed * 1.35, 'hover', ctx, 10);
 
     bot.actionTimer -= ctx.dt;
     if (bot.actionTimer <= 0) {
-      bot.actionTimer = 2.8;
+      bot.actionTimer = 2.9;
+      bot.memory.auraBurst = 1.0;
       bot.animFrame = 2;
       ctx.emitEffect({
         x: bot.x,
-        y: bot.y,
-        kind: 'star_ring',
-        maxAge: 1.4,
-        radius: 64,
-        color: 'rgba(255, 172, 64, 0.85)',
+        y: bot.y - bot.hopZ * 0.45,
+        kind: 'phoenix_burst',
+        maxAge: 1.5,
+        radius: 82,
+        color: 'rgba(255, 134, 72, 0.92)',
       });
       // Rejuvenate age wear and restore full energy to nearby bots!
       for (const other of ctx.robots) {
-        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 150) {
+        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 175) {
           other.energy = 100;
           other.ageDays = Math.max(0, other.ageDays - 6);
           other.emote = 'heart';
-          other.emoteTimer = 1.0;
+          other.emoteTimer = 1.3;
         }
       }
+      bot.statusText = '紅蓮と黄金の翼を羽ばたかせ再生の陽炎を放ち中';
     } else if (bot.actionTimer < 2.2) {
-      stepAnim(bot, ctx.dt, 4.2, [0, 1]);
+      stepAnim(bot, ctx.dt, 4.8, [0, 1]);
+      bot.statusText = '紅蓮の羽根を散らしながら箱庭上空を大旋回中';
     }
-
-    bot.statusText = '黄金と朱の翼を広げて箱庭中の命を若返らせ中';
   },
   onDepart(bot, ctx) {
     const landSpot =

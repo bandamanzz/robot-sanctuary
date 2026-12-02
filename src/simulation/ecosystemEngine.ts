@@ -19,7 +19,13 @@ import type {
   WeatherEvent,
   WorldObject,
 } from '../types/simulation';
-import { FACILITY_MAP, MAX_PER_FACILITY_KIND, MAX_TOTAL_FACILITIES } from '../world/facilities';
+import {
+  countDiscoveredSpecies,
+  getCollectionPerks,
+  getMilestoneForCount,
+  type CollectionPerks,
+} from '../world/collectionRewards';
+import { FACILITY_MAP } from '../world/facilities';
 import { SanctuaryMap, TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
 import {
   DAY_DURATION_SEC,
@@ -56,7 +62,9 @@ export class EcosystemEngine {
   public screenFlash: ScreenFlashState | null = null;
   public activeEventBanner: EventBannerState | null = null;
   public discovered: Record<string, DiscoveryRecord> = {};
+  public collectedRelics: Record<string, boolean> = {};
   public history: PopulationSnapshot[] = [];
+  public inviteCooldown = 0;
 
   private uidCounters: Record<string, number> = {};
   private objSeq = 1;
@@ -65,6 +73,7 @@ export class EcosystemEngine {
   private eventActorSeq = 1;
   private eventBannerSeq = 1;
   private eventBeatTimer = 0;
+  private isSeedingInitial = false;
   private ecologyCheckTimer = 2.0;
   private legendaryCheckTimer = 3.0;
   private autoSaveTimer = 6.0;
@@ -83,9 +92,26 @@ export class EcosystemEngine {
     }
   }
 
+  public getCollectionPerks(): CollectionPerks {
+    return getCollectionPerks(this.discovered);
+  }
+
+  public get maxTotalFacilities(): number {
+    return this.getCollectionPerks().maxTotalFacilities;
+  }
+
+  public get maxPerFacilityKind(): number {
+    return this.getCollectionPerks().maxPerFacilityKind;
+  }
+
+  public getActiveLegendaryBots(): RobotInstance[] {
+    return this.robots.filter((r) => SPECIES_MAP.get(r.speciesId)?.tier === 'legendary');
+  }
+
   private rng = (): number => Math.random();
 
   public seedFreshSanctuary(): void {
+    this.isSeedingInitial = true;
     this.day = 1;
     this.dayProgress = 0.22;
     this.timePhase = getTimePhase(this.dayProgress);
@@ -100,6 +126,7 @@ export class EcosystemEngine {
     this.screenFlash = null;
     this.activeEventBanner = null;
     this.discovered = {};
+    this.collectedRelics = {};
     this.history = [];
     this.uidCounters = {};
     this.trackedRobotId = null;
@@ -205,6 +232,7 @@ export class EcosystemEngine {
       '遺跡の中庭で観察記録を開始した。集光充電塔と古い工房のそばを、色鮮やかな自律機たちが思い思いに歩き回っている。'
     );
     this.recordPopulationSnapshot();
+    this.isSeedingInitial = false;
   }
 
   private seedStarterFacilities(): void {
@@ -248,6 +276,7 @@ export class EcosystemEngine {
   }
 
   private restoreFromSave(saved: SavedSanctuaryState): void {
+    this.isSeedingInitial = true;
     this.day = saved.day || 1;
     this.dayProgress = saved.dayProgress ?? 0.22;
     this.timePhase = getTimePhase(this.dayProgress);
@@ -265,6 +294,12 @@ export class EcosystemEngine {
       this.seedStarterFacilities();
     }
     this.discovered = saved.discovered || {};
+    this.collectedRelics = { ...(saved.collectedRelics || {}) };
+    for (const o of this.objects) {
+      if (o.kind.startsWith('relic_')) {
+        this.collectedRelics[o.kind] = true;
+      }
+    }
     this.diary.restore(saved.diary || []);
     this.history = saved.history || [];
     this.snapshotLastDay = this.day;
@@ -272,6 +307,7 @@ export class EcosystemEngine {
     if (this.robots.length < 12) {
       this.replenishFoundationalPopulation();
     }
+    this.isSeedingInitial = false;
   }
 
   public saveNow(): void {
@@ -290,6 +326,7 @@ export class EcosystemEngine {
       robots: this.robots,
       objects: this.objects,
       facilities: this.facilities,
+      collectedRelics: this.collectedRelics,
       discovered: this.discovered,
       diary: this.diary.entries,
       history: this.history,
@@ -297,11 +334,65 @@ export class EcosystemEngine {
     saveSanctuaryState(payload);
   }
 
-  private registerDiscovery(sp: SpeciesDefinition): void {
+  private registerDiscovery(sp: SpeciesDefinition, x?: number, y?: number): void {
     const existing = this.discovered[sp.id];
     if (!existing) {
       this.discovered[sp.id] = { discoveredDay: this.day, seenCount: 1 };
       this.onDiscoveryUpdated?.(sp);
+
+      if (!this.isSeedingInitial) {
+        const foundCount = countDiscoveredSpecies(this.discovered);
+        const totalCount = SPECIES_LIST.length;
+        const milestone = getMilestoneForCount(foundCount);
+
+        if (x !== undefined && y !== undefined) {
+          this.effects.push({
+            x,
+            y,
+            kind: 'star_ring',
+            age: 0,
+            maxAge: 1.5,
+            radius: 44,
+            color: sp.tier === 'legendary' ? 'rgba(255, 224, 128, 0.95)' : 'rgba(138, 244, 210, 0.9)',
+          });
+        }
+
+        if (milestone) {
+          this.audio.playDiscoveryChime(true);
+          this.triggerScreenFlash('rgba(255, 228, 138, 1)', 0.22, 0.55);
+          this.activeEventBanner = {
+            id: this.eventBannerSeq++,
+            kind: 'milestone',
+            tag: `図鑑 ${foundCount}/${totalCount} 達成`,
+            title: `${milestone.title} に昇格！`,
+            subtitle: `新種『${sp.name}』登録｜特典解放：${milestone.rewardShort}`,
+            accent: '#ffd166',
+            elapsed: 0,
+            duration: 6.8,
+          };
+          this.onEventBannerUpdated?.();
+          this.logDiaryInternal(
+            `【図鑑報酬解放】新種『${sp.name}』を確認し発見数が${foundCount}種に到達！${milestone.title}へ昇格し「${milestone.rewardShort}」が解放された。`,
+            { isLegendary: true, speciesId: sp.id }
+          );
+        } else if (sp.tier !== 'legendary') {
+          this.audio.playDiscoveryChime(false);
+          // Avoid overwriting an active legendary or milestone banner
+          if (!this.activeEventBanner || (this.activeEventBanner.kind !== 'legendary' && this.activeEventBanner.kind !== 'milestone')) {
+            this.activeEventBanner = {
+              id: this.eventBannerSeq++,
+              kind: 'discovery',
+              tag: `新種発見 ${foundCount}/${totalCount}`,
+              title: `No.${String(sp.dexNumber).padStart(2, '0')} ${sp.name}`,
+              subtitle: `${sp.subtitle} を図鑑に新規登録した`,
+              accent: '#76e8c8',
+              elapsed: 0,
+              duration: 4.8,
+            };
+            this.onEventBannerUpdated?.();
+          }
+        }
+      }
     } else {
       existing.seenCount += 1;
     }
@@ -334,6 +425,7 @@ export class EcosystemEngine {
 
     const [minAge, maxAge] = sp.maxAgeDays;
     const maxAgeDays = minAge + this.rng() * (maxAge - minAge);
+    const perks = this.getCollectionPerks();
 
     const bot: RobotInstance = {
       id: `bot_${Date.now()}_${this.botSeq++}`,
@@ -360,22 +452,23 @@ export class EcosystemEngine {
       targetY: null,
       targetObjId: null,
       targetBotId: null,
-      actionTimer: 1 + this.rng() * 4,
+      actionTimer: sp.tier === 'legendary' ? 1.4 : 1 + this.rng() * 4,
       sleepTimer: 0,
       greetCooldown: 2 + this.rng() * 4,
       stayRemaining:
-        sp.tier === 'legendary' ? 42 : sp.tier === 'phenomenon' ? 32 : undefined,
+        sp.tier === 'legendary' ? perks.legendaryStaySec : sp.tier === 'phenomenon' ? 34 : undefined,
       memory: {},
     };
 
     this.robots.push(bot);
-    this.registerDiscovery(sp);
+    this.registerDiscovery(sp, x, y);
     return bot;
   }
 
   private spawnObjectInternal(partial: Omit<WorldObject, 'id'>): WorldObject | null {
     const isRelic = partial.kind.startsWith('relic_');
     if (isRelic) {
+      this.collectedRelics[partial.kind] = true;
       const existingRelic = this.objects.find((o) => o.kind === partial.kind);
       if (existingRelic) {
         existingRelic.x = partial.x;
@@ -407,7 +500,7 @@ export class EcosystemEngine {
     if (this.coreInvokeCooldown > 0) {
       return true;
     }
-    this.coreInvokeCooldown = 10;
+    this.coreInvokeCooldown = this.getCollectionPerks().coreInvokeCooldownSec;
     const next = rollNextWeather(this.timePhase, this.rng);
     this.triggerWeatherEvent(
       next.weather,
@@ -436,6 +529,74 @@ export class EcosystemEngine {
       color: 'rgba(155, 234, 250, 0.9)',
     });
     return true;
+  }
+
+  public playerInviteSpecies(speciesId: string): { ok: boolean; reason?: string; bot?: RobotInstance } {
+    const sp = SPECIES_MAP.get(speciesId);
+    if (!sp) return { ok: false, reason: '不明な種別です' };
+    if (!this.discovered[sp.id]) {
+      return { ok: false, reason: '未発見の種は来訪を促せません' };
+    }
+    const perks = this.getCollectionPerks();
+    if (sp.tier === 'legendary' && !perks.canInviteLegendary) {
+      return { ok: false, reason: '真の希少種の再訪招致は全52種コンプリートで解放されます' };
+    }
+    if (sp.tier !== 'legendary' && !perks.canInviteFound) {
+      return { ok: false, reason: '図鑑34種達成（Rank III・現象調律師）で解放されます' };
+    }
+    if (this.inviteCooldown > 0) {
+      return { ok: false, reason: `古代コアの共鳴準備中です（あと${Math.ceil(this.inviteCooldown)}秒）` };
+    }
+    if (sp.tier === 'legendary' && this.robots.some((r) => r.speciesId === sp.id)) {
+      return { ok: false, reason: `${sp.name}はすでに箱庭に滞在中です` };
+    }
+
+    const pt =
+      sp.habitat === 'water'
+        ? this.findSpawnPointForHabitat('water')
+        : sp.tier === 'legendary'
+          ? { x: 480, y: 278 }
+          : this.pickVisibleCourtyardLandPoint();
+
+    const bot = this.spawnRobotAt(sp.id, pt.x, pt.y);
+    if (!bot) return { ok: false, reason: '呼び出しに失敗しました' };
+
+    this.inviteCooldown = 12;
+    this.trackedRobotId = bot.id;
+    this.selectedFacilityId = null;
+
+    if (sp.tier === 'legendary') {
+      this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
+      this.audio.playLegendaryChime();
+    } else {
+      this.eventActors.push({
+        id: `eva_${this.eventActorSeq++}`,
+        kind: 'core_beam',
+        x: bot.x,
+        y: bot.y,
+        age: 0,
+        maxAge: 1.4,
+        seed: this.rng() * 1000,
+        color: '#76e8c8',
+        scale: 0.78,
+      });
+      this.effects.push({
+        x: bot.x,
+        y: bot.y,
+        kind: 'star_ring',
+        age: 0,
+        maxAge: 1.25,
+        radius: 44,
+        color: 'rgba(130, 242, 208, 0.9)',
+      });
+      this.audio.playDiscoveryChime(false);
+    }
+
+    this.logDiaryInternal(
+      `図鑑の記録を古代コアへ共鳴させ、お気に入りの『${sp.name}（${bot.uid}）』を箱庭へ迎え入れた。`,
+      { isLegendary: sp.tier === 'legendary', speciesId: sp.id, dedupeKey: `invite_${sp.id}`, cooldownSec: 4 }
+    );
+    return { ok: true, bot };
   }
 
   public playerToggleSluiceAt(worldX: number, worldY: number, hitRadius = 34): boolean {
@@ -571,13 +732,15 @@ export class EcosystemEngine {
     const def = FACILITY_MAP.get(kind);
     if (!def) return { ok: false, reason: '不明な施設です' };
 
-    // If tapping right on an existing facility of any kind, let caller handle removal/toggle
-    if (this.facilities.length >= MAX_TOTAL_FACILITIES) {
-      return { ok: false, reason: `施設は最大${MAX_TOTAL_FACILITIES}基まで設置できます（既存施設をタップで撤去可能）` };
+    // Dynamic facility caps expanded by Encyclopedia Research Rank!
+    const maxTotal = this.maxTotalFacilities;
+    const maxPerKind = this.maxPerFacilityKind;
+    if (this.facilities.length >= maxTotal) {
+      return { ok: false, reason: `施設は最大${maxTotal}基まで設置できます（既存施設をタップで撤去・図鑑ランクで上限拡張）` };
     }
     const sameKindCount = this.facilities.filter((f) => f.kind === kind).length;
-    if (sameKindCount >= MAX_PER_FACILITY_KIND) {
-      return { ok: false, reason: `${def.name}は最大${MAX_PER_FACILITY_KIND}基まで設置できます` };
+    if (sameKindCount >= maxPerKind) {
+      return { ok: false, reason: `${def.name}は最大${maxPerKind}基まで設置できます` };
     }
 
     // Snap cleanly to nearest dry buildable tile center (avoiding water, bridges, core, pillars, sluices)
@@ -939,6 +1102,9 @@ export class EcosystemEngine {
   }
 
   private updateEventChoreography(realDt: number): void {
+    if (this.inviteCooldown > 0) {
+      this.inviteCooldown = Math.max(0, this.inviteCooldown - realDt);
+    }
     if (this.screenShake) {
       this.screenShake.elapsed += realDt;
       if (this.screenShake.elapsed >= this.screenShake.duration) {
@@ -1365,8 +1531,9 @@ export class EcosystemEngine {
         }
       }
 
-      // Baseline metabolism + rich weather bonuses
-      const drainRate = sp.tier === 'tiny' ? 0.65 : sp.tier === 'medium' ? 0.55 : sp.tier === 'large' ? 0.28 : 0.1;
+      // Baseline metabolism + rich weather bonuses + Rank V collection energy blessing
+      const baseDrain = sp.tier === 'tiny' ? 0.65 : sp.tier === 'medium' ? 0.55 : sp.tier === 'large' ? 0.28 : 0.1;
+      const drainRate = baseDrain * this.getCollectionPerks().energySaveFactor;
       let envBonus = this.timePhase === 'day' ? 0.36 : this.timePhase === 'dawn' ? 0.2 : 0;
       if (this.weather === 'solar_halo') envBonus += 0.95;
       else if (this.weather === 'aurora_night' || this.weather === 'ancient_resonance') envBonus += 0.55;
@@ -1668,6 +1835,7 @@ export class EcosystemEngine {
   }
 
   private checkPhenomenonAndLegendaryVisitors(): void {
+    const perks = this.getCollectionPerks();
     const hasObservatory = this.facilities.some((f) => f.kind === 'star_observatory');
     const hasBelfry = this.facilities.some((f) => f.kind === 'chime_belfry');
     const hasNursery = this.facilities.some((f) => f.kind === 'moss_nursery');
@@ -1683,7 +1851,7 @@ export class EcosystemEngine {
       return Boolean(sp.preferredWeather && sp.preferredWeather.includes(this.weather));
     });
 
-    const phenomChance = hasObservatory ? 0.72 : 0.58;
+    const phenomChance = Math.min(0.95, (hasObservatory ? 0.72 : 0.58) + perks.phenomBonus);
     for (const sp of phenomCandidates) {
       if (this.rng() < phenomChance) {
         const bot = this.spawnRobotNearHabitat(sp);
@@ -1697,7 +1865,7 @@ export class EcosystemEngine {
       }
     }
 
-    // 2. True Legendary Species (Compound player environment + phenomenon + facility synergy boost)
+    // 2. True Legendary Species (Compound player environment + phenomenon + facility + rank synergy boost)
     // Legendary #1: l01_astral_observer -> Max Water (all 3 sluice gates open) + Meteor Shower Night
     if (
       SPECIES_MAP.has('l01_astral_observer') &&
@@ -1705,7 +1873,7 @@ export class EcosystemEngine {
       this.map.openGateCount === 3 &&
       this.weather === 'meteor_shower' &&
       this.timePhase === 'night' &&
-      this.rng() < (hasObservatory ? 0.58 : 0.38)
+      this.rng() < Math.min(0.95, (hasObservatory ? 0.58 : 0.38) + perks.legendaryBonus)
     ) {
       const bot = this.spawnRobotAt('l01_astral_observer', 495, 290);
       if (bot) {
@@ -1729,7 +1897,11 @@ export class EcosystemEngine {
           .filter((sp): sp is SpeciesDefinition => Boolean(sp && sp.tier === 'large'))
           .map((sp) => sp.id)
       );
-      if (distinctLarge.size >= 3 && this.weather === 'magnetic_storm' && this.rng() < (hasBelfry ? 0.58 : 0.38)) {
+      if (
+        distinctLarge.size >= 3 &&
+        this.weather === 'magnetic_storm' &&
+        this.rng() < Math.min(0.95, (hasBelfry ? 0.58 : 0.38) + perks.legendaryBonus)
+      ) {
         const bot = this.spawnRobotAt('l02_crystal_tuner', 480, 290);
         if (bot) {
           const sp = SPECIES_MAP.get('l02_crystal_tuner');
@@ -1752,7 +1924,7 @@ export class EcosystemEngine {
       this.day >= 30 &&
       this.robots.length >= 20 &&
       this.weather === 'rain' &&
-      this.rng() < (hasNursery ? 0.56 : 0.36)
+      this.rng() < Math.min(0.95, (hasNursery ? 0.56 : 0.36) + perks.legendaryBonus)
     ) {
       const bot = this.spawnRobotAt('l03_primordial_warden', 480, 260);
       if (bot) {
@@ -1776,7 +1948,10 @@ export class EcosystemEngine {
     ) {
       const towerCount = this.objects.filter((o) => o.kind === 'stone_tower').length;
       const relicCount = this.objects.filter((o) => o.kind.startsWith('relic_')).length;
-      if ((towerCount >= 4 || relicCount >= 2) && this.rng() < (hasObservatory ? 0.58 : 0.38)) {
+      if (
+        (towerCount >= 4 || relicCount >= 2) &&
+        this.rng() < Math.min(0.95, (hasObservatory ? 0.58 : 0.38) + perks.legendaryBonus)
+      ) {
         const bot = this.spawnRobotAt('l04_chrono_phoenix', 480, 250);
         if (bot) {
           const sp = SPECIES_MAP.get('l04_chrono_phoenix');

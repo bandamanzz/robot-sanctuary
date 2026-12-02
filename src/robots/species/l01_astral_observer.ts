@@ -23,54 +23,62 @@ export const l01AstralObserver: SpeciesDefinition = {
   updateBehavior(bot, ctx) {
     bot.energy = 100;
     bot.heat = 10;
-    bot.hopZ = 6 + Math.sin(bot.animTimer * 1.8) * 2.5;
+    bot.animTimer += ctx.dt;
+    bot.hopZ = 7 + Math.sin(bot.animTimer * 1.9) * 3;
 
-    // Glide gracefully over water basins to mirror the stars
-    if (bot.targetX === null || bot.targetY === null) {
-      const basin = ctx.findNearestTile(
-        bot.x,
-        bot.y,
-        (t) => t === 'basin_water' || t === 'canal_water',
-        26
-      );
-      if (basin) {
-        bot.targetX = basin.x + (ctx.rng() - 0.5) * 80;
-        bot.targetY = basin.y + (ctx.rng() - 0.5) * 60;
-      } else {
-        bot.targetX = 480;
-        bot.targetY = 304;
-      }
+    const burst = typeof bot.memory.auraBurst === 'number' ? bot.memory.auraBurst : 0;
+    if (burst > 0) {
+      bot.memory.auraBurst = Math.max(0, burst - ctx.dt * 0.9);
     }
 
-    const arrived = moveToward(bot, bot.targetX, bot.targetY, this.baseSpeed, 'hover', ctx, 10);
-    if (arrived) {
-      bot.targetX = null;
-      bot.targetY = null;
+    // Graceful wide celestial arc sweeping over the courtyard water mirrors
+    const angle = (typeof bot.memory.orbitAngle === 'number' ? bot.memory.orbitAngle : ctx.rng() * Math.PI * 2) + ctx.dt * 0.24;
+    bot.memory.orbitAngle = angle;
+
+    const pauseT = typeof bot.memory.astrolabePause === 'number' ? bot.memory.astrolabePause : 0;
+    if (pauseT > 0) {
+      bot.memory.astrolabePause = pauseT - ctx.dt;
+      bot.animFrame = 2;
+      bot.statusText = '黄金の天球儀を展開し水鏡へ星の祝福を注ぎ中';
+    } else {
+      const rx = 480 + Math.cos(angle) * 185;
+      const ry = 304 + Math.sin(angle) * 125;
+      moveToward(bot, rx, ry, this.baseSpeed * 1.25, 'hover', ctx, 8);
+      stepAnim(bot, ctx.dt, 3.6);
+      bot.statusText = '満ちた水鏡の上空を天球儀で滑空観測中';
     }
 
-    // Periodic astral blessing wave energizing nearby bots
+    // Periodic astral star-compass blessing wave energizing nearby bots
     bot.actionTimer -= ctx.dt;
     if (bot.actionTimer <= 0) {
-      bot.actionTimer = 2.4;
+      bot.actionTimer = 3.2;
+      bot.memory.astrolabePause = 1.1;
+      bot.memory.auraBurst = 1.0;
       bot.animFrame = 2;
       ctx.emitEffect({
         x: bot.x,
-        y: bot.y,
-        kind: 'star_ring',
+        y: bot.y - bot.hopZ * 0.4,
+        kind: 'astral_ring',
+        maxAge: 1.55,
+        radius: 68,
+        color: 'rgba(175, 238, 255, 0.88)',
+      });
+      ctx.emitEffect({
+        x: bot.x,
+        y: bot.y + 2,
+        kind: 'ripple',
         maxAge: 1.4,
-        radius: 54,
-        color: 'rgba(255, 224, 122, 0.72)',
+        radius: 44,
+        color: 'rgba(255, 228, 138, 0.72)',
       });
       for (const other of ctx.robots) {
-        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 110) {
-          other.energy = Math.min(100, other.energy + 12);
+        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 135) {
+          other.energy = Math.min(100, other.energy + 16);
+          other.emote = 'greet';
+          other.emoteTimer = 1.1;
         }
       }
-    } else if (bot.actionTimer < 1.9) {
-      stepAnim(bot, ctx.dt, 3.2);
     }
-
-    bot.statusText = '満ちた水鏡に映る流星の軌道を観測中';
   },
   onDepart(bot, ctx) {
     // Leave behind a special Relic Crystal on nearest dry bank or right at departure spot
