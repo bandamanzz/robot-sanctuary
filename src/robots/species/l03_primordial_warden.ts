@@ -1,5 +1,6 @@
 import { stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
+import { CORE_X, CORE_Y } from '../../world/sanctuaryMap';
 
 export const l03PrimordialWarden: SpeciesDefinition = {
   id: 'l03_primordial_warden',
@@ -64,7 +65,7 @@ export const l03PrimordialWarden: SpeciesDefinition = {
         radius: 72,
         color: 'rgba(138, 242, 182, 0.88)',
       });
-      if (ctx.objects.filter((o) => o.kind === 'glow_herb').length < 18) {
+      if (ctx.objects.filter((o) => o.kind === 'glow_herb').length < 24) {
         ctx.spawnObject({
           kind: 'glow_herb',
           x: bot.x - bot.facing * 16,
@@ -75,7 +76,7 @@ export const l03PrimordialWarden: SpeciesDefinition = {
         });
       }
       for (const other of ctx.robots) {
-        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 120) {
+        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 140) {
           other.energy = 100;
           other.ageDays = Math.max(0, other.ageDays - 3);
           other.emote = 'heart';
@@ -95,13 +96,13 @@ export const l03PrimordialWarden: SpeciesDefinition = {
 
     stepAnim(bot, ctx.dt, 2.0);
     bot.statusText = '足元に苔と緑を芽吹かせながら箱庭を慈しみ巡回中';
-    wander(bot, this.baseSpeed * 1.15, 'land', ctx, 145);
+    wander(bot, this.baseSpeed * 1.15, 'land', ctx, 180);
   },
   onDepart(bot, ctx) {
     const landSpot =
-      ctx.findNearestTile(bot.x, bot.y, (t) => t === 'plaza' || t === 'stone' || t === 'moss', 12) ?? {
-        x: 480,
-        y: 310,
+      ctx.findNearestTile(bot.x, bot.y, (t) => t === 'plaza' || t === 'stone' || t === 'moss', 14) ?? {
+        x: CORE_X,
+        y: CORE_Y + 6,
       };
     ctx.spawnObject({
       kind: 'relic_primordial',

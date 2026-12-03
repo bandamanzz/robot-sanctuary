@@ -1,5 +1,6 @@
 import { handleCommonNeeds, ignoreTargetTemporarily, isTargetIgnored, moveToward, stepAnim, updateFacingSmooth, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
+import { CORE_X, CORE_Y } from '../../world/sanctuaryMap';
 
 export const t01MarchAnt: SpeciesDefinition = {
   id: 't01_march_ant',
@@ -63,7 +64,7 @@ export const t01MarchAnt: SpeciesDefinition = {
       (o) =>
         !isTargetIgnored(bot, o.id) &&
         (o.kind === 'energy_crystal' || o.kind === 'player_crystal' || o.kind === 'ancient_part_gear'),
-      220
+      260
     );
     if (goalCrystal && bot.memory.headingToCore !== true) {
       bot.statusText = '隊列の先頭で資源を探索中';
@@ -82,7 +83,7 @@ export const t01MarchAnt: SpeciesDefinition = {
 
     if (bot.memory.headingToCore === true) {
       bot.statusText = '古代コアへ調査経路を伝達中';
-      const arrived = moveToward(bot, 480, 304, this.baseSpeed, this.habitat, ctx, 28);
+      const arrived = moveToward(bot, CORE_X, CORE_Y, this.baseSpeed, this.habitat, ctx, 28);
       stepAnim(bot, ctx.dt, 7.5);
       if (arrived || bot.memory.unreachable === true) {
         bot.memory.headingToCore = false;

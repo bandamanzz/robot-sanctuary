@@ -1,5 +1,6 @@
 import { moveToward, stepAnim } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
+import { CORE_X, CORE_Y } from '../../world/sanctuaryMap';
 
 export const l01AstralObserver: SpeciesDefinition = {
   id: 'l01_astral_observer',
@@ -41,8 +42,8 @@ export const l01AstralObserver: SpeciesDefinition = {
       bot.animFrame = 2;
       bot.statusText = '黄金の天球儀を展開し水鏡へ星の祝福を注ぎ中';
     } else {
-      const rx = 480 + Math.cos(angle) * 185;
-      const ry = 304 + Math.sin(angle) * 125;
+      const rx = CORE_X + Math.cos(angle) * 280;
+      const ry = CORE_Y + Math.sin(angle) * 190;
       moveToward(bot, rx, ry, this.baseSpeed * 1.25, 'hover', ctx, 8);
       stepAnim(bot, ctx.dt, 3.6);
       bot.statusText = '満ちた水鏡の上空を天球儀で滑空観測中';
@@ -72,7 +73,7 @@ export const l01AstralObserver: SpeciesDefinition = {
         color: 'rgba(255, 228, 138, 0.72)',
       });
       for (const other of ctx.robots) {
-        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 135) {
+        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 155) {
           other.energy = Math.min(100, other.energy + 16);
           other.emote = 'greet';
           other.emoteTimer = 1.1;
@@ -83,9 +84,9 @@ export const l01AstralObserver: SpeciesDefinition = {
   onDepart(bot, ctx) {
     // Leave behind a special Relic Crystal on nearest dry bank or right at departure spot
     const landSpot =
-      ctx.findNearestTile(bot.x, bot.y, (t) => t === 'plaza' || t === 'stone' || t === 'moss', 12) ?? {
-        x: 480,
-        y: 320,
+      ctx.findNearestTile(bot.x, bot.y, (t) => t === 'plaza' || t === 'stone' || t === 'moss', 14) ?? {
+        x: CORE_X,
+        y: CORE_Y + 16,
       };
     ctx.spawnObject({
       kind: 'relic_astral',

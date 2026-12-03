@@ -1,5 +1,6 @@
 import { moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
+import { CORE_X, CORE_Y } from '../../world/sanctuaryMap';
 
 export const m16OrigamiCrane: SpeciesDefinition = {
   id: 'm16_origami_crane',
@@ -27,12 +28,12 @@ export const m16OrigamiCrane: SpeciesDefinition = {
 
     if (!hasPacket) {
       // Collect an energy packet from a Solar Pylon, Large Sovereign, or the Central Ancient Core!
-      const pylon = ctx.findNearestFacility(bot.x, bot.y, (f) => f.kind === 'solar_pylon', 320);
+      const pylon = ctx.findNearestFacility(bot.x, bot.y, (f) => f.kind === 'solar_pylon', 420);
       const donor = !pylon
-        ? ctx.findNearestRobot(bot.id, bot.x, bot.y, (other) => other.speciesId.startsWith('g'), 280)
+        ? ctx.findNearestRobot(bot.id, bot.x, bot.y, (other) => other.speciesId.startsWith('g'), 380)
         : null;
-      const tx = pylon ? pylon.x : donor ? donor.x : 480;
-      const ty = pylon ? pylon.y : donor ? donor.y : 304;
+      const tx = pylon ? pylon.x : donor ? donor.x : CORE_X;
+      const ty = pylon ? pylon.y : donor ? donor.y : CORE_Y;
       bot.statusText = pylon
         ? '集光充電塔から空輸エネルギーを受け取りに飛行中'
         : donor
@@ -54,7 +55,7 @@ export const m16OrigamiCrane: SpeciesDefinition = {
       bot.x,
       bot.y,
       (other) => other.speciesId !== 'm16_origami_crane' && other.energy < 62,
-      500
+      780
     );
 
     if (needy) {

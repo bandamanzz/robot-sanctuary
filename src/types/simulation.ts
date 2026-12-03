@@ -139,6 +139,23 @@ export interface SluiceGate {
   zoneId: number; // 1, 2, or 3
 }
 
+export type EggKind = 'egg_tiny' | 'egg_medium' | 'egg_water' | 'egg_large';
+
+export interface MechanicalEgg {
+  id: string;
+  kind: EggKind;
+  speciesId: string;
+  x: number;
+  y: number;
+  progress: number; // 0..1
+  incubationSec: number; // total base seconds to hatch
+  nurturedCount: number; // incremented when bots/player warm it
+  originText: string; // narrative origin story displayed on inspect
+  wobblePhase: number;
+  createdDay: number;
+  playerWarmedAt?: number;
+}
+
 export interface FloatingEffect {
   x: number;
   y: number;
@@ -153,7 +170,9 @@ export interface FloatingEffect {
     | 'astral_ring'
     | 'harmonic_wave'
     | 'verdant_bloom'
-    | 'phoenix_burst';
+    | 'phoenix_burst'
+    | 'predation_burst'
+    | 'egg_hatch';
   age: number;
   maxAge: number;
   radius: number;
@@ -244,6 +263,7 @@ export interface SimulationContext {
   readonly robots: RobotInstance[];
   readonly objects: WorldObject[];
   readonly facilities: FacilityInstance[];
+  readonly eggs: MechanicalEgg[];
   isWalkableFor: (x: number, y: number, habitat: HabitatType) => boolean;
   findPathStep: (
     fromX: number,
@@ -283,6 +303,7 @@ export interface SimulationContext {
   spawnObject: (partial: Omit<WorldObject, 'id'>) => WorldObject | null;
   removeObject: (id: string) => void;
   spawnRobot: (speciesId: string, x: number, y: number, reason?: string) => RobotInstance | null;
+  spawnEgg: (speciesId: string, x: number, y: number, originText: string) => MechanicalEgg | null;
   emitEffect: (fx: Omit<FloatingEffect, 'age'>) => void;
   logDiary: (text: string, options?: { isLegendary?: boolean; speciesId?: string; dedupeKey?: string }) => void;
   playGreetingSound: () => void;
@@ -322,6 +343,9 @@ export interface SavedSanctuaryState {
   robots: RobotInstance[];
   objects: WorldObject[];
   facilities?: FacilityInstance[];
+  eggs?: MechanicalEgg[];
+  predationCount?: number;
+  hatchedCount?: number;
   collectedRelics?: Record<string, boolean>;
   discovered: Record<string, DiscoveryRecord>;
   diary: DiaryEntry[];

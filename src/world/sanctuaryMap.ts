@@ -1,10 +1,14 @@
 import type { HabitatType, SluiceGate, TileKind } from '../types/simulation';
 
 export const TILE_SIZE = 16;
-export const WORLD_COLS = 60;
-export const WORLD_ROWS = 38;
-export const WORLD_WIDTH = WORLD_COLS * TILE_SIZE; // 960
-export const WORLD_HEIGHT = WORLD_ROWS * TILE_SIZE; // 608
+export const WORLD_COLS = 96;
+export const WORLD_ROWS = 64;
+export const WORLD_WIDTH = WORLD_COLS * TILE_SIZE; // 1536
+export const WORLD_HEIGHT = WORLD_ROWS * TILE_SIZE; // 1024
+export const CORE_TX = 48;
+export const CORE_TY = 32;
+export const CORE_X = CORE_TX * TILE_SIZE; // 768
+export const CORE_Y = CORE_TY * TILE_SIZE; // 512
 
 export class SanctuaryMap {
   public readonly cols = WORLD_COLS;
@@ -16,16 +20,16 @@ export class SanctuaryMap {
   private mossOverlay: Uint8Array; // 1 if moss present on stone
 
   public sluiceGates: SluiceGate[] = [
-    { id: 'north_gate', name: '北水門', tx: 30, ty: 7, isOpen: true, zoneId: 1 },
-    { id: 'west_gate', name: '西水門', tx: 18, ty: 15, isOpen: true, zoneId: 2 },
-    { id: 'east_gate', name: '東水門', tx: 41, ty: 15, isOpen: false, zoneId: 3 },
+    { id: 'north_gate', name: '北水門', tx: 47, ty: 10, isOpen: true, zoneId: 1 },
+    { id: 'west_gate', name: '西水門', tx: 34, ty: 27, isOpen: true, zoneId: 2 },
+    { id: 'east_gate', name: '東水門', tx: 61, ty: 27, isOpen: false, zoneId: 3 },
   ];
 
   private highWaterOverride = false;
   private cachedWaterRatio = 0.24;
   private cachedMossRatio = 0.16;
 
-  // Preallocated zero-GC BFS pathfinding buffers (60 * 38 = 2280 cells)
+  // Preallocated zero-GC BFS pathfinding buffers (96 * 64 = 6144 cells, fits comfortably in Int16Array)
   private bfsVisited = new Int32Array(WORLD_COLS * WORLD_ROWS);
   private bfsParent = new Int16Array(WORLD_COLS * WORLD_ROWS);
   private bfsQueue = new Int16Array(WORLD_COLS * WORLD_ROWS);
@@ -84,55 +88,67 @@ export class SanctuaryMap {
       }
     }
 
-    // Eternal Upper Sanctuary Spring (always wet safety oasis)
-    this.fillRectZone(25, 2, 34, 6, 9);
+    // Eternal Upper Sanctuary Spring (always wet northern oasis)
+    this.fillRectZone(40, 3, 55, 9, 9);
 
     // Zone 1 (Controlled by North Gate): Main Courtyard Ring Aqueduct
-    this.fillRectZone(29, 7, 30, 11, 1);
-    this.fillRectZone(19, 10, 40, 11, 1);
-    this.fillRectZone(19, 10, 20, 27, 1);
-    this.fillRectZone(39, 10, 40, 27, 1);
-    this.fillRectZone(19, 26, 40, 27, 1);
+    this.fillRectZone(47, 10, 48, 20, 1);
+    this.fillRectZone(35, 21, 60, 22, 1);
+    this.fillRectZone(35, 21, 36, 42, 1);
+    this.fillRectZone(59, 21, 60, 42, 1);
+    this.fillRectZone(35, 41, 60, 42, 1);
 
-    // Zone 2 (Controlled by West Gate): Western Sunken Terrace Basin
-    this.fillRectZone(15, 15, 18, 16, 2);
-    this.fillRectZone(5, 12, 15, 26, 2);
-    // Keep a dry stone island pavilion inside West Basin connected by bridge
-    this.fillRectTile(9, 17, 12, 21, 'plaza');
+    // Zone 2 (Controlled by West Gate): Western Sunken Terrace Basin with twin connected island pavilions
+    this.fillRectZone(29, 27, 34, 28, 2);
+    this.fillRectZone(8, 15, 29, 47, 2);
+    // NW Garden Isle & SW Observatory Isle inside West Basin
+    this.fillRectTile(13, 19, 22, 26, 'plaza');
+    this.fillRectTile(13, 36, 22, 43, 'plaza');
 
-    // Zone 3 (Controlled by East Gate): Eastern Mirror Basin & Southern Reflection Pool
-    this.fillRectZone(41, 15, 44, 16, 3);
-    this.fillRectZone(44, 11, 54, 27, 3);
-    this.fillRectZone(29, 28, 30, 31, 3);
-    this.fillRectZone(18, 31, 42, 35, 3);
-    // Small star-altar island in East Mirror Basin
-    this.fillRectTile(48, 17, 50, 20, 'plaza');
+    // Zone 3 (Controlled by East Gate): Eastern Mirror Basin & Grand Southern Reflection Pool
+    this.fillRectZone(61, 27, 66, 28, 3);
+    this.fillRectZone(66, 15, 87, 47, 3);
+    this.fillRectZone(47, 43, 48, 48, 3);
+    this.fillRectZone(24, 49, 71, 57, 3);
+    // Star-Altar Island inside East Mirror Basin
+    this.fillRectTile(73, 25, 80, 35, 'plaza');
 
-    // Central Octagonal Sanctuary Plaza & Ancient Core
-    this.fillRectTile(24, 14, 35, 23, 'plaza');
-    this.fillRectTile(29, 18, 30, 19, 'core');
+    // Central Octagonal Sanctuary Plaza & Ancient Core (pixel center: 768, 512)
+    this.fillRectTile(41, 26, 54, 37, 'plaza');
+    this.fillRectTile(47, 31, 48, 32, 'core');
 
-    // Stone Walkways radiating from plaza
-    this.fillRectTile(29, 12, 30, 13, 'plaza');
-    this.fillRectTile(29, 24, 30, 25, 'plaza');
-    this.fillRectTile(21, 18, 23, 19, 'plaza');
-    this.fillRectTile(36, 18, 38, 19, 'plaza');
+    // Stone Walkways radiating from central plaza
+    this.fillRectTile(47, 23, 48, 25, 'plaza');
+    this.fillRectTile(47, 38, 48, 40, 'plaza');
+    this.fillRectTile(37, 31, 40, 32, 'plaza');
+    this.fillRectTile(55, 31, 58, 32, 'plaza');
 
-    // Stone Bridges ensuring full terrestrial connectivity across all canals & basins
-    this.fillRectTile(19, 18, 20, 19, 'bridge_h'); // West plaza bridge
-    this.fillRectTile(39, 18, 40, 19, 'bridge_h'); // East plaza bridge
-    this.fillRectTile(29, 10, 30, 11, 'bridge_v'); // North plaza bridge
-    this.fillRectTile(29, 26, 30, 27, 'bridge_v'); // South plaza bridge
-    this.fillRectTile(13, 18, 15, 19, 'bridge_h'); // West island bridge
-    this.fillRectTile(5, 18, 8, 19, 'bridge_h');   // West outer causeway
-    this.fillRectTile(44, 18, 47, 19, 'bridge_h'); // East island bridge
-    this.fillRectTile(29, 31, 30, 35, 'bridge_v'); // South reflection causeway
+    // Stone Bridges ensuring seamless terrestrial connectivity while preserving wide open waterways
+    this.fillRectTile(35, 31, 36, 32, 'bridge_h'); // West plaza bridge
+    this.fillRectTile(59, 31, 60, 32, 'bridge_h'); // East plaza bridge
+    this.fillRectTile(47, 21, 48, 22, 'bridge_v'); // North plaza bridge
+    this.fillRectTile(47, 41, 48, 42, 'bridge_v'); // South plaza bridge
+    this.fillRectTile(47, 14, 48, 15, 'bridge_h'); // Northern terrace crossing over north feeder
+    this.fillRectTile(23, 22, 29, 23, 'bridge_h'); // Inner courtyard -> NW Garden Isle
+    this.fillRectTile(17, 27, 18, 35, 'bridge_v'); // NW Garden Isle <-> SW Observatory Isle
+    this.fillRectTile(8, 39, 12, 40, 'bridge_h');  // SW Observatory Isle -> West Outer Terrace
+    this.fillRectTile(66, 30, 72, 31, 'bridge_h'); // Inner courtyard -> East Star-Altar Island
+    this.fillRectTile(47, 49, 48, 57, 'bridge_v'); // Southern Reflection Pool central causeway
 
-    // Ancient Ruin Pillars (subdued slate columns framing sanctuary)
+    // Ancient Ruin Pillars (subdued slate columns framing sanctuary plazas & outer colonnades)
     const pillarCoords: Array<[number, number]> = [
-      [23, 13], [36, 13], [23, 24], [36, 24],
-      [4, 9], [16, 9], [43, 9], [55, 9],
-      [4, 29], [16, 29], [43, 29], [55, 29],
+      // Central plaza corners
+      [40, 25], [55, 25], [40, 38], [55, 38],
+      // Inner courtyard framing
+      [33, 19], [62, 19], [33, 44], [62, 44],
+      // Outer western & eastern colonnades
+      [5, 13], [5, 31], [5, 49],
+      [90, 13], [90, 31], [90, 49],
+      // Northern & southern sanctuary arches
+      [22, 6], [73, 6],
+      [22, 59], [73, 59],
+      // Island corner obelisks
+      [13, 19], [22, 43], [80, 25],
     ];
     for (const [px, py] of pillarCoords) {
       this.fillRectTile(px, py, px, py, 'pillar');
@@ -141,16 +157,24 @@ export class SanctuaryMap {
 
   private seedInitialMoss(): void {
     const patches: Array<[number, number, number]> = [
-      [8, 6, 3],
-      [18, 5, 2],
-      [42, 5, 3],
-      [52, 6, 3],
-      [7, 32, 3],
-      [14, 33, 2],
-      [46, 33, 3],
-      [54, 32, 3],
-      [22, 15, 2],
-      [37, 22, 2],
+      [10, 7, 4],
+      [28, 7, 3],
+      [66, 7, 4],
+      [84, 8, 4],
+      [4, 24, 2],
+      [4, 42, 2],
+      [91, 24, 2],
+      [91, 42, 2],
+      [11, 55, 4],
+      [20, 56, 3],
+      [76, 55, 4],
+      [86, 56, 4],
+      [38, 28, 2],
+      [57, 35, 2],
+      [32, 14, 3],
+      [63, 14, 3],
+      [33, 45, 2],
+      [62, 45, 2],
     ];
     for (const [cx, cy, r] of patches) {
       for (let y = cy - r; y <= cy + r; y++) {

@@ -1,5 +1,6 @@
 import { moveToward, stepAnim, wander } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
+import { CORE_X, CORE_Y } from '../../world/sanctuaryMap';
 
 export const g11LabyrinthSphinx: SpeciesDefinition = {
   id: 'g11_labyrinth_sphinx',
@@ -41,7 +42,7 @@ export const g11LabyrinthSphinx: SpeciesDefinition = {
           color: 'rgba(155, 238, 250, 0.6)',
         });
         for (const other of ctx.robots) {
-          if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 85) {
+          if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 95) {
             other.heat = Math.max(6, other.heat - 18);
             other.ageDays = Math.max(0, other.ageDays - 0.9);
           }
@@ -50,11 +51,11 @@ export const g11LabyrinthSphinx: SpeciesDefinition = {
       return;
     }
 
-    // Patrol near central sanctuary plaza (around 480, 304)
-    const distFromCore = Math.hypot(bot.x - 480, bot.y - 304);
-    if (distFromCore > 110) {
+    // Patrol near central sanctuary plaza (around CORE_X, CORE_Y)
+    const distFromCore = Math.hypot(bot.x - CORE_X, bot.y - CORE_Y);
+    if (distFromCore > 135) {
       bot.statusText = '中央の古代コア広場へ威風堂々と帰還中';
-      moveToward(bot, 480, 304, this.baseSpeed, 'land', ctx, 42);
+      moveToward(bot, CORE_X, CORE_Y, this.baseSpeed, 'land', ctx, 48);
       stepAnim(bot, ctx.dt, 2.5);
       return;
     }

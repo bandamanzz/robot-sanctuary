@@ -2,6 +2,8 @@ import { getRobotFrameMetrics, getSilhouetteCanvas, type LoadedAssets } from '..
 import { SPECIES_LIST, SPECIES_MAP, TIER_LABELS } from '../robots/registry';
 import type { SanctuaryCanvasRenderer } from '../renderer/canvasRenderer';
 import type { EcosystemEngine } from '../simulation/ecosystemEngine';
+import { EGG_META, getEggStageLabel } from '../simulation/eggSystem';
+import { getEcologicalRoleLabel, PREDATOR_PROFILES } from '../simulation/predationSystem';
 import type { DrawerMode, FacilityKind, SpeciesTier, ToolMode } from '../types/simulation';
 import {
   COLLECTION_MILESTONES,
@@ -9,6 +11,7 @@ import {
   RELIC_DEFINITIONS,
 } from '../world/collectionRewards';
 import { FACILITY_LIST, FACILITY_MAP } from '../world/facilities';
+import { WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
 import { TIME_PHASE_LABELS, WEATHER_LABELS } from '../world/weatherAndTime';
 
 interface ActivePointer {
@@ -43,6 +46,7 @@ export class SanctuaryUI {
   private legendaryLivePillEl!: HTMLButtonElement;
   private viewportEl!: HTMLElement;
   private zoomResetBtn!: HTMLButtonElement;
+  private minimapCanvasEl!: HTMLCanvasElement;
   private facilityPickerBarEl!: HTMLElement;
 
   private trackerPanelEl!: HTMLElement;
@@ -55,6 +59,7 @@ export class SanctuaryUI {
   private trackerRow3El!: HTMLElement;
   private trackerSynergyEl!: HTMLElement;
   private trackerFacilityActionsEl!: HTMLElement;
+  private trackerEggActionsEl!: HTMLElement;
 
   private drawerBackdropEl!: HTMLElement;
   private drawerTitleEl!: HTMLElement;
@@ -71,6 +76,8 @@ export class SanctuaryUI {
   private dexAnimFrame = 0;
   private dexAnimTimer = 0;
   private uiRefreshTimer = 0;
+  private minimapRefreshTimer = 0;
+  private minimapDragging = false;
   private lastBannerId = -1;
 
   // Multi-touch & pointer gesture state (1-finger pan + 2-finger pinch-to-zoom + tap)
@@ -102,6 +109,7 @@ export class SanctuaryUI {
     this.refreshTopStatus();
     this.syncControlStates();
     this.refreshEventBanner();
+    this.renderer.renderMinimap(this.minimapCanvasEl, this.engine);
 
     this.engine.onDiaryUpdated = () => {
       this.refreshDiaryStrip();
@@ -208,6 +216,9 @@ export class SanctuaryUI {
           <div class="tracker-facility-actions" id="tracker-facility-actions" hidden>
             <button class="bar-btn danger-btn tracker-dismantle-btn" id="tracker-remove-facility">この施設を撤去</button>
           </div>
+          <div class="tracker-egg-actions" id="tracker-egg-actions" hidden>
+            <button class="bar-btn tracker-warm-btn" id="tracker-warm-egg">そっと温める (+26%)</button>
+          </div>
         </aside>
 
         <div class="sluice-floating-bar mini-hud-box" id="sluice-quick-bar" hidden>
@@ -231,6 +242,10 @@ export class SanctuaryUI {
         </div>
 
         <div class="canvas-corner-controls">
+          <div class="minimap-card mini-hud-box" id="minimap-card" title="タップ・ドラッグで広大な箱庭の好きな場所へ視点を移動">
+            <canvas id="minimap-canvas" class="minimap-canvas" width="144" height="96"></canvas>
+            <span class="minimap-label mono-num">MAP 96×64</span>
+          </div>
           <div class="mini-hud-box zoom-hud-box">
             <button class="bar-btn mono-num zoom-btn" id="zoom-out" aria-label="縮小" title="縮小">−</button>
             <button class="bar-btn mono-num zoom-btn" id="zoom-reset" title="標準表示へ戻す">2x</button>
@@ -296,6 +311,7 @@ export class SanctuaryUI {
     this.legendaryLivePillEl = root.querySelector<HTMLButtonElement>('#legendary-live-pill')!;
     this.viewportEl = root.querySelector('#viewport-stage')!;
     this.zoomResetBtn = root.querySelector<HTMLButtonElement>('#zoom-reset')!;
+    this.minimapCanvasEl = root.querySelector<HTMLCanvasElement>('#minimap-canvas')!;
     this.facilityPickerBarEl = root.querySelector('#facility-picker-bar')!;
 
     this.trackerPanelEl = root.querySelector('#tracker-panel')!;
@@ -308,6 +324,7 @@ export class SanctuaryUI {
     this.trackerRow3El = root.querySelector('#tracker-row-3')!;
     this.trackerSynergyEl = root.querySelector('#tracker-synergy')!;
     this.trackerFacilityActionsEl = root.querySelector('#tracker-facility-actions')!;
+    this.trackerEggActionsEl = root.querySelector('#tracker-egg-actions')!;
 
     this.drawerBackdropEl = root.querySelector('#drawer-backdrop')!;
     this.drawerTitleEl = root.querySelector('#drawer-title')!;
@@ -367,10 +384,42 @@ export class SanctuaryUI {
       this.activeTool = 'observe';
       this.engine.trackedRobotId = nextBot.id;
       this.engine.selectedFacilityId = null;
+      this.engine.selectedEggId = null;
       this.renderer.focusWorldPoint(nextBot.x, nextBot.y);
       this.syncControlStates();
       this.updateTrackerHUD();
     });
+
+    // Interactive Corner Mini-Map: click or drag anywhere to jump camera across 1536x1024 world!
+    const jumpFromMinimap = (clientX: number, clientY: number) => {
+      const rect = this.minimapCanvasEl.getBoundingClientRect();
+      if (rect.width < 4 || rect.height < 4) return;
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      this.engine.trackedRobotId = null;
+      this.renderer.focusWorldPoint(nx * WORLD_WIDTH, ny * WORLD_HEIGHT);
+      this.renderer.renderMinimap(this.minimapCanvasEl, this.engine);
+    };
+    this.minimapCanvasEl.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+      this.minimapDragging = true;
+      try {
+        this.minimapCanvasEl.setPointerCapture(ev.pointerId);
+      } catch {
+        // Ignore synthetic events
+      }
+      jumpFromMinimap(ev.clientX, ev.clientY);
+    });
+    this.minimapCanvasEl.addEventListener('pointermove', (ev) => {
+      if (!this.minimapDragging) return;
+      ev.stopPropagation();
+      jumpFromMinimap(ev.clientX, ev.clientY);
+    });
+    const endMiniDrag = () => {
+      this.minimapDragging = false;
+    };
+    this.minimapCanvasEl.addEventListener('pointerup', endMiniDrag);
+    this.minimapCanvasEl.addEventListener('pointercancel', endMiniDrag);
 
     // Speed buttons
     for (const [spd, btns] of this.speedButtons.entries()) {
@@ -471,16 +520,27 @@ export class SanctuaryUI {
       }
     });
 
-    // Tracker close & facility dismantle
+    // Tracker close, facility dismantle & egg warm button
     document.querySelector('#tracker-close')?.addEventListener('click', () => {
       this.engine.trackedRobotId = null;
       this.engine.selectedFacilityId = null;
+      this.engine.selectedEggId = null;
       this.trackerPanelEl.hidden = true;
     });
     document.querySelector('#tracker-remove-facility')?.addEventListener('click', () => {
       if (this.engine.selectedFacilityId) {
         this.engine.playerRemoveFacility(this.engine.selectedFacilityId);
         this.syncControlStates();
+        this.refreshTopStatus();
+        this.updateTrackerHUD();
+      }
+    });
+    document.querySelector('#tracker-warm-egg')?.addEventListener('click', () => {
+      if (this.engine.selectedEggId) {
+        const res = this.engine.playerWarmEgg(this.engine.selectedEggId);
+        if (res.message) {
+          this.showFeedbackCue(res.message);
+        }
         this.refreshTopStatus();
         this.updateTrackerHUD();
       }
@@ -659,6 +719,7 @@ export class SanctuaryUI {
       } else if (res.ok && res.facility) {
         const def = FACILITY_MAP.get(res.facility.kind);
         this.engine.trackedRobotId = null;
+        this.engine.selectedEggId = null;
         this.engine.selectedFacilityId = res.facility.id;
         this.showFeedbackCue(`『${def ? def.name : '施設'}』を設置しました（既存施設タップで撤去）`);
         this.updateTrackerHUD();
@@ -668,11 +729,21 @@ export class SanctuaryUI {
       return;
     }
 
-    // Observe mode: tap robot to follow, or facility to inspect, or sluice/core to interact!
+    // Observe mode: tap robot to follow, or egg/facility to inspect, or sluice/core to interact!
     const bot = this.engine.findRobotAtPixel(world.x, world.y, touchWorldR);
     if (bot) {
       this.engine.trackedRobotId = bot.id;
       this.engine.selectedFacilityId = null;
+      this.engine.selectedEggId = null;
+      this.updateTrackerHUD();
+      return;
+    }
+
+    const egg = this.engine.findEggAtPixel(world.x, world.y, facHitR);
+    if (egg) {
+      this.engine.trackedRobotId = null;
+      this.engine.selectedFacilityId = null;
+      this.engine.selectedEggId = egg.id;
       this.updateTrackerHUD();
       return;
     }
@@ -680,6 +751,7 @@ export class SanctuaryUI {
     const fac = this.engine.findFacilityAtPixel(world.x, world.y, facHitR);
     if (fac) {
       this.engine.trackedRobotId = null;
+      this.engine.selectedEggId = null;
       this.engine.selectedFacilityId = fac.id;
       this.updateTrackerHUD();
       return;
@@ -698,6 +770,7 @@ export class SanctuaryUI {
 
     this.engine.trackedRobotId = null;
     this.engine.selectedFacilityId = null;
+    this.engine.selectedEggId = null;
     this.trackerPanelEl.hidden = true;
   }
 
@@ -858,6 +931,12 @@ export class SanctuaryUI {
       this.refreshEventBanner();
     }
 
+    this.minimapRefreshTimer += realDt;
+    if (this.minimapRefreshTimer >= 0.14) {
+      this.minimapRefreshTimer = 0;
+      this.renderer.renderMinimap(this.minimapCanvasEl, this.engine);
+    }
+
     this.uiRefreshTimer += realDt;
     if (this.uiRefreshTimer >= 0.35) {
       this.uiRefreshTimer = 0;
@@ -883,7 +962,7 @@ export class SanctuaryUI {
 
     const waterPct = Math.round(this.engine.map.waterRatio * 100);
     const openGates = this.engine.map.openGateCount;
-    this.diarySummaryEl.textContent = `稼働 ${this.engine.robots.length}機 | 施設 ${this.engine.facilities.length}/${this.engine.maxTotalFacilities} | 水面積 ${waterPct}% | 水門 ${openGates}/3開`;
+    this.diarySummaryEl.textContent = `稼働 ${this.engine.robots.length}機 | 卵 ${this.engine.eggs.length}個 | 施設 ${this.engine.facilities.length}/${this.engine.maxTotalFacilities} | 水面積 ${waterPct}% | 水門 ${openGates}/3開`;
   }
 
   private refreshDiaryStrip(): void {
@@ -915,15 +994,42 @@ export class SanctuaryUI {
       } else {
         const sp = SPECIES_MAP.get(bot.speciesId);
         this.trackerPanelEl.hidden = false;
-        this.trackerCodeEl.classList.remove('is-facility');
+        this.trackerCodeEl.classList.remove('is-facility', 'is-egg');
         this.trackerCodeEl.textContent = bot.uid;
         this.trackerNameEl.textContent = sp ? sp.name : bot.speciesId;
         this.trackerLabel1El.textContent = '様子';
         this.trackerStatusEl.textContent = bot.statusText;
         this.trackerLabel2El.textContent = '電力 / 稼働';
         this.trackerDetail2El.textContent = `${Math.round(bot.energy)}% / ${bot.ageDays.toFixed(1)}日`;
-        this.trackerRow3El.hidden = true;
+        this.trackerRow3El.hidden = false;
+        this.trackerSynergyEl.textContent = `生態役割：${getEcologicalRoleLabel(bot.speciesId)}`;
         this.trackerFacilityActionsEl.hidden = true;
+        this.trackerEggActionsEl.hidden = true;
+        return;
+      }
+    }
+
+    if (this.engine.selectedEggId) {
+      const egg = this.engine.eggs.find((e) => e.id === this.engine.selectedEggId);
+      if (!egg) {
+        this.engine.selectedEggId = null;
+      } else {
+        const meta = EGG_META[egg.kind];
+        const sp = SPECIES_MAP.get(egg.speciesId);
+        const isDiscovered = Boolean(this.engine.discovered[egg.speciesId]);
+        this.trackerPanelEl.hidden = false;
+        this.trackerCodeEl.classList.remove('is-facility');
+        this.trackerCodeEl.classList.add('is-egg');
+        this.trackerCodeEl.textContent = `卵・${meta.name}`;
+        this.trackerNameEl.textContent = isDiscovered && sp ? `『${sp.name}』の鼓動` : '未発見種の微弱な信号…';
+        this.trackerLabel1El.textContent = '状態';
+        this.trackerStatusEl.textContent = getEggStageLabel(egg.progress);
+        this.trackerLabel2El.textContent = '孵化 / 温め';
+        this.trackerDetail2El.textContent = `${Math.round(egg.progress * 100)}% / ${egg.nurturedCount}回`;
+        this.trackerRow3El.hidden = false;
+        this.trackerSynergyEl.textContent = `由来：${egg.originText}`;
+        this.trackerFacilityActionsEl.hidden = true;
+        this.trackerEggActionsEl.hidden = false;
         return;
       }
     }
@@ -935,6 +1041,7 @@ export class SanctuaryUI {
       } else {
         const def = FACILITY_MAP.get(fac.kind);
         this.trackerPanelEl.hidden = false;
+        this.trackerCodeEl.classList.remove('is-egg');
         this.trackerCodeEl.classList.add('is-facility');
         this.trackerCodeEl.textContent = `施設・${def ? def.shortName : fac.kind}`;
         this.trackerNameEl.textContent = def ? def.name : fac.kind;
@@ -945,6 +1052,7 @@ export class SanctuaryUI {
         this.trackerRow3El.hidden = false;
         this.trackerSynergyEl.textContent = def ? `${def.roleSummary}。${def.synergyText}` : '';
         this.trackerFacilityActionsEl.hidden = false;
+        this.trackerEggActionsEl.hidden = true;
         return;
       }
     }
@@ -1072,6 +1180,10 @@ export class SanctuaryUI {
                 .filter(Boolean)
                 .join(' ');
               const tierCls = sp.tier === 'legendary' ? 'dex-tier-tag tier-legendary' : 'dex-tier-tag';
+              const isPredator = Boolean(PREDATOR_PROFILES[sp.id]);
+              const roleBadgeHtml = isFound
+                ? `<span class="dex-role-chip ${isPredator ? 'is-predator' : ''}">${this.escapeHtml(getEcologicalRoleLabel(sp.id))}</span>`
+                : '';
 
               // Live summoning checklist for the 4 True Legendaries
               let condHtml = '';
@@ -1121,6 +1233,7 @@ export class SanctuaryUI {
                     <div class="dex-name ${isFound ? '' : 'is-unknown'}">
                       ${isFound ? this.escapeHtml(sp.name) : '？？？？？'}
                     </div>
+                    ${roleBadgeHtml}
                     <p class="dex-desc ${isFound ? '' : 'is-hint'}">
                       ${isFound ? this.escapeHtml(sp.description) : `出現ヒント：${this.escapeHtml(sp.undiscoveredHint)}`}
                     </p>
@@ -1175,6 +1288,7 @@ export class SanctuaryUI {
         this.activeTool = 'observe';
         this.engine.trackedRobotId = live.id;
         this.engine.selectedFacilityId = null;
+        this.engine.selectedEggId = null;
         this.renderer.focusWorldPoint(live.x, live.y);
         this.toggleDrawer('none');
         this.updateTrackerHUD();
@@ -1321,6 +1435,32 @@ export class SanctuaryUI {
             <div class="stats-kv-label">図鑑発見数</div>
             <div class="stats-kv-value">${foundCount}/${SPECIES_LIST.length}</div>
           </div>
+        </div>
+      </div>
+
+      <div class="stats-section">
+        <div class="stats-heading">広域フィールド・食物連鎖・機械卵サイクル</div>
+        <div class="stats-kv-row">
+          <div class="stats-kv-cell">
+            <div class="stats-kv-label">孵化待ちの卵・繭</div>
+            <div class="stats-kv-value">${this.engine.eggs.length}個</div>
+          </div>
+          <div class="stats-kv-cell">
+            <div class="stats-kv-label">累計孵化数</div>
+            <div class="stats-kv-value">${this.engine.hatchedCount}体</div>
+          </div>
+          <div class="stats-kv-cell">
+            <div class="stats-kv-label">捕食・分解サイクル</div>
+            <div class="stats-kv-value">${this.engine.predationCount}回</div>
+          </div>
+          <div class="stats-kv-cell">
+            <div class="stats-kv-label">フィールド広さ</div>
+            <div class="stats-kv-value">96×64</div>
+          </div>
+        </div>
+        <div class="stats-eco-guide">
+          <p><strong>機械の卵・繭：</strong>新たな生命は「星屑の種繭」「真鍮の歯車繭」「水泡の真珠卵」「古代の巨核」として生まれ、施設や仲間の温め・タップ後の「そっと温める」で3段階を経て孵化します。</p>
+          <p><strong>弱肉強食と安全地帯：</strong>錬金ツボ機・庭師ハサミ機・移動熔炉機・水路クジラ機・浮遊マンタ機などの捕食機は空腹時に小型機を追跡し、捕獲したエネルギーで新たな卵を産みます。丸まりダンゴ機は球体装甲で撃退し、古代パーツ工房や守護スフィンクス機・苔むした原初の番人の周囲は安全地帯です。</p>
         </div>
       </div>
 

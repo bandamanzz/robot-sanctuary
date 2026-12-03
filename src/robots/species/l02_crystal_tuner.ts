@@ -1,5 +1,6 @@
 import { moveToward, stepAnim } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
+import { CORE_X, CORE_Y } from '../../world/sanctuaryMap';
 
 export const l02CrystalTuner: SpeciesDefinition = {
   id: 'l02_crystal_tuner',
@@ -32,14 +33,14 @@ export const l02CrystalTuner: SpeciesDefinition = {
     }
 
     // Figure-eight harmonic resonance dance centered around the courtyard (or nearest Chime Belfry)
-    const belfry = ctx.findNearestFacility(bot.x, bot.y, (f) => f.kind === 'chime_belfry', 360);
-    const cx = belfry ? belfry.x : 480;
-    const cy = belfry ? belfry.y : 304;
+    const belfry = ctx.findNearestFacility(bot.x, bot.y, (f) => f.kind === 'chime_belfry', 460);
+    const cx = belfry ? belfry.x : CORE_X;
+    const cy = belfry ? belfry.y : CORE_Y;
     const phase = (typeof bot.memory.dancePhase === 'number' ? bot.memory.dancePhase : 0) + ctx.dt * 0.34;
     bot.memory.dancePhase = phase;
 
-    const tx = cx + Math.sin(phase) * 145;
-    const ty = cy + Math.sin(phase * 2) * 72;
+    const tx = cx + Math.sin(phase) * 210;
+    const ty = cy + Math.sin(phase * 2) * 105;
     moveToward(bot, tx, ty, this.baseSpeed * 1.25, 'hover', ctx, 8);
 
     bot.actionTimer -= ctx.dt;
@@ -60,7 +61,7 @@ export const l02CrystalTuner: SpeciesDefinition = {
         if (other.id !== bot.id) {
           other.energy = Math.min(100, other.energy + 20);
           other.heat = Math.max(8, other.heat - 14);
-          if (Math.hypot(other.x - bot.x, other.y - bot.y) < 130) {
+          if (Math.hypot(other.x - bot.x, other.y - bot.y) < 150) {
             other.emote = 'note';
             other.emoteTimer = 1.2;
           }
@@ -74,9 +75,9 @@ export const l02CrystalTuner: SpeciesDefinition = {
   },
   onDepart(bot, ctx) {
     const landSpot =
-      ctx.findNearestTile(bot.x, bot.y, (t) => t === 'plaza' || t === 'stone' || t === 'moss', 12) ?? {
-        x: 480,
-        y: 290,
+      ctx.findNearestTile(bot.x, bot.y, (t) => t === 'plaza' || t === 'stone' || t === 'moss', 14) ?? {
+        x: CORE_X,
+        y: CORE_Y - 14,
       };
     ctx.spawnObject({
       kind: 'relic_harmonic',

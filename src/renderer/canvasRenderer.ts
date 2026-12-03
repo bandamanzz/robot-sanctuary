@@ -1,9 +1,11 @@
 import { getRobotFrameMetrics, type LoadedAssets } from '../assets/assetLoader';
 import { SPECIES_MAP } from '../robots/registry';
 import type { EcosystemEngine } from '../simulation/ecosystemEngine';
+import { EGG_META, getEggStage } from '../simulation/eggSystem';
 import type {
   EventVisualActor,
   FacilityInstance,
+  MechanicalEgg,
   RobotInstance,
   TileKind,
   ToolMode,
@@ -11,7 +13,7 @@ import type {
   WorldObjectKind,
 } from '../types/simulation';
 import { FACILITY_MAP } from '../world/facilities';
-import { TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
+import { CORE_X, CORE_Y, TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
 import { getAmbientTint } from '../world/weatherAndTime';
 
 const OBJECT_SPRITE_INDEX: Record<WorldObjectKind, number> = {
@@ -379,15 +381,15 @@ export class SanctuaryCanvasRenderer {
       ctx.strokeStyle = 'rgba(255, 214, 102, 0.48)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(480, 304, 30, 0, Math.PI * 2);
+      ctx.arc(CORE_X, CORE_Y, 30, 0, Math.PI * 2);
       ctx.stroke();
       ctx.beginPath();
       for (let i = 0; i < 8; i++) {
         const a = rot + (i * Math.PI) / 4;
-        const x1 = 480 + Math.cos(a) * 26;
-        const y1 = 304 + Math.sin(a) * 26;
-        const x2 = 480 + Math.cos(a) * 35;
-        const y2 = 304 + Math.sin(a) * 35;
+        const x1 = CORE_X + Math.cos(a) * 26;
+        const y1 = CORE_Y + Math.sin(a) * 26;
+        const x2 = CORE_X + Math.cos(a) * 35;
+        const y2 = CORE_Y + Math.sin(a) * 35;
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
       }
@@ -395,7 +397,7 @@ export class SanctuaryCanvasRenderer {
       ctx.restore();
     }
 
-    // 3. Render Floating Ripples, Pulse Rings & Signature Legendary Shockwaves
+    // 3. Render Floating Ripples, Pulse Rings, Predation Bursts, Egg Hatches & Legendary Shockwaves
     for (const fx of engine.effects) {
       const t = Math.max(0, Math.min(1, fx.age / Math.max(0.01, fx.maxAge)));
       const curR = Math.max(1, fx.radius * (0.24 + 0.76 * t));
@@ -410,6 +412,35 @@ export class SanctuaryCanvasRenderer {
         ctx.beginPath();
         ctx.ellipse(cx, cy, curR, curR * 0.52, 0, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (fx.kind === 'predation_burst') {
+        // Sharp crimson-amber mechanical capture shockwave + energy shards
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = 'rgba(255, 118, 86, 0.92)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ffd166';
+        for (let k = 0; k < 6; k++) {
+          const a = k * (Math.PI / 3) + t * 0.8;
+          const sx = Math.round(cx + Math.cos(a) * (curR * 0.85));
+          const sy = Math.round(cy + Math.sin(a) * (curR * 0.65));
+          ctx.fillRect(sx - 1, sy - 1, 2, 2);
+        }
+      } else if (fx.kind === 'egg_hatch') {
+        // Warm radiant shell shards popping outward + birth halo
+        ctx.lineWidth = 1.7;
+        ctx.strokeStyle = fx.color;
+        ctx.beginPath();
+        ctx.arc(cx, cy, curR, 0, Math.PI * 2);
+        ctx.stroke();
+        for (let k = 0; k < 8; k++) {
+          const a = k * (Math.PI / 4) + 0.2;
+          const dist = 4 + t * (curR * 0.9);
+          const sx = Math.round(cx + Math.cos(a) * dist);
+          const sy = Math.round(cy + Math.sin(a) * dist * 0.72 - Math.sin(t * Math.PI) * 10);
+          ctx.fillStyle = k % 2 === 0 ? '#fff6d6' : fx.color;
+          ctx.fillRect(sx - 1, sy - 1, 3, 2);
+        }
       } else if (fx.kind === 'astral_ring') {
         // Star-compass double celestial ring with 4-point star spikes
         ctx.lineWidth = 1.6;
@@ -483,19 +514,24 @@ export class SanctuaryCanvasRenderer {
       ctx.restore();
     }
 
-    // 3b. Ground-level Event Choreography & Legendary Signature Trails
+    // 3b. Ground-level Event Choreography, Predation Chase Lines & Legendary Signature Trails
     this.drawGroundEventActors(engine.eventActors);
+    this.drawPredationChaseLines(engine.robots);
     this.updateAndDrawLegendaryTrails(engine.robots, realDt);
 
-    // 4. Depth-sort World Objects, Facilities, and Robots by ground Y coordinate
+    // 4. Depth-sort World Objects, Mechanical Eggs, Facilities, and Robots by ground Y coordinate
     type RenderItem =
       | { kind: 'obj'; y: number; obj: WorldObject }
+      | { kind: 'egg'; y: number; egg: MechanicalEgg }
       | { kind: 'fac'; y: number; fac: FacilityInstance }
       | { kind: 'bot'; y: number; bot: RobotInstance };
 
     const items: RenderItem[] = [];
     for (const obj of engine.objects) {
       items.push({ kind: 'obj', y: obj.y, obj });
+    }
+    for (const egg of engine.eggs) {
+      items.push({ kind: 'egg', y: egg.y, egg });
     }
     for (const fac of engine.facilities) {
       items.push({ kind: 'fac', y: fac.y, fac });
@@ -510,6 +546,8 @@ export class SanctuaryCanvasRenderer {
     for (const item of items) {
       if (item.kind === 'obj') {
         this.drawWorldObject(item.obj);
+      } else if (item.kind === 'egg') {
+        this.drawMechanicalEgg(item.egg, engine.selectedEggId === item.egg.id);
       } else if (item.kind === 'fac') {
         this.drawFacility(item.fac, engine.selectedFacilityId === item.fac.id, activeTool === 'facility');
       } else {
@@ -1547,30 +1585,30 @@ export class SanctuaryCanvasRenderer {
         ctx.closePath();
         ctx.fill();
       }
-      const grad = ctx.createRadialGradient(480, 304, 16, 480, 304, 210);
+      const grad = ctx.createRadialGradient(CORE_X, CORE_Y, 16, CORE_X, CORE_Y, 240);
       grad.addColorStop(0, 'rgba(255, 230, 136, 0.2)');
       grad.addColorStop(0.6, 'rgba(255, 206, 96, 0.09)');
       grad.addColorStop(1, 'rgba(255, 206, 96, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(480, 304, 210, 0, Math.PI * 2);
+      ctx.arc(CORE_X, CORE_Y, 240, 0, Math.PI * 2);
       ctx.fill();
       const ringR = 54 + Math.sin(this.animClock * 1.4) * 6;
       ctx.strokeStyle = 'rgba(255, 232, 148, 0.35)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(480, 304, ringR, 0, Math.PI * 2);
+      ctx.arc(CORE_X, CORE_Y, ringR, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     } else if (engine.weather === 'ancient_resonance') {
       // Rhythmic glowing cyan core pulse aura + rising resonance motes
       const pulse = 0.1 + Math.sin(this.animClock * 3.2) * 0.05;
-      const grad = ctx.createRadialGradient(480, 304, 8, 480, 304, 180);
+      const grad = ctx.createRadialGradient(CORE_X, CORE_Y, 8, CORE_X, CORE_Y, 210);
       grad.addColorStop(0, `rgba(140, 240, 255, ${(pulse * 1.8).toFixed(3)})`);
       grad.addColorStop(1, 'rgba(140, 240, 255, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(480, 304, 180, 0, Math.PI * 2);
+      ctx.arc(CORE_X, CORE_Y, 210, 0, Math.PI * 2);
       ctx.fill();
       for (let i = 0; i < 18; i++) {
         const p = (this.animClock * 1.1 + i * 0.33) % 1;
@@ -1611,5 +1649,199 @@ export class SanctuaryCanvasRenderer {
       ctx.fillStyle = `rgba(255, 255, 240, ${alpha.toFixed(2)})`;
       ctx.fillRect(Math.round(m.x) - 1, Math.round(m.y) - 1, 2, 2);
     }
+  }
+
+  private drawPredationChaseLines(robots: RobotInstance[]): void {
+    const ctx = this.ctx;
+    let hasAny = false;
+    for (const bot of robots) {
+      if (typeof bot.memory.huntTargetId === 'string') {
+        hasAny = true;
+        break;
+      }
+    }
+    if (!hasAny) return;
+
+    const byId = new Map<string, RobotInstance>();
+    for (const r of robots) byId.set(r.id, r);
+
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.lineDashOffset = -this.animClock * 18;
+    ctx.lineWidth = 1;
+    for (const bot of robots) {
+      const tid = bot.memory.huntTargetId;
+      if (typeof tid !== 'string') continue;
+      const prey = byId.get(tid);
+      if (!prey) continue;
+      ctx.strokeStyle = 'rgba(255, 134, 96, 0.56)';
+      ctx.beginPath();
+      ctx.moveTo(Math.round(bot.x), Math.round(bot.y - 4));
+      ctx.lineTo(Math.round(prey.x), Math.round(prey.y - 4));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawMechanicalEgg(egg: MechanicalEgg, isSelected: boolean): void {
+    const ctx = this.ctx;
+    const meta = EGG_META[egg.kind];
+    const stage = getEggStage(egg.progress);
+    const frameIdx = meta.spriteIndex * 3 + stage;
+
+    const gx = Math.round(egg.x);
+    const gy = Math.round(egg.y);
+    const wobbleX = stage === 2 ? Math.round(Math.sin(egg.wobblePhase) * 1.4) : 0;
+    const bobY = egg.kind === 'egg_water' ? Math.round(Math.sin(this.animClock * 2.8 + egg.wobblePhase) * 1.2) : 0;
+
+    // Ground drop shadow (or water ripple beneath floating pearl egg)
+    if (egg.kind === 'egg_water') {
+      ctx.strokeStyle = 'rgba(176, 242, 255, 0.48)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(gx, gy + 1, 8 + Math.sin(this.animClock * 3) * 1.5, 3.2, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(8, 11, 16, 0.5)';
+      ctx.beginPath();
+      ctx.ellipse(gx, gy + 1, egg.kind === 'egg_large' ? 9 : 6.5, 2.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Soft warm incubation pulse glow for Stage 1 & Stage 2 eggs
+    if (stage >= 1) {
+      const pulse = 0.25 + Math.sin(this.animClock * (stage === 2 ? 6.5 : 2.8) + egg.wobblePhase) * 0.14;
+      const rad = stage === 2 ? 16 : 12;
+      const grad = ctx.createRadialGradient(gx, gy - 8, 2, gx, gy - 8, rad);
+      grad.addColorStop(0, meta.glowColor);
+      grad.addColorStop(1, 'rgba(255, 220, 140, 0)');
+      ctx.save();
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(gx, gy - 8, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Draw crisp 24x24 external PNG sprite
+    ctx.drawImage(
+      this.assets.eggs,
+      frameIdx * 24,
+      0,
+      24,
+      24,
+      gx - 12 + wobbleX,
+      gy - 20 + bobY,
+      24,
+      24
+    );
+
+    // Compact incubation bar when selected or imminent hatch (Stage 2)
+    if (isSelected || stage === 2) {
+      const bw = 18;
+      const bx = gx - 9;
+      const by = gy + 4;
+      ctx.fillStyle = 'rgba(10, 16, 22, 0.82)';
+      ctx.fillRect(bx, by, bw, 3);
+      ctx.fillStyle = egg.kind === 'egg_water' ? '#7cecff' : '#ffd166';
+      ctx.fillRect(bx + 1, by + 1, Math.max(1, Math.round((bw - 2) * Math.min(1, egg.progress))), 1);
+    }
+
+    // Selection corner reticle when inspected
+    if (isSelected) {
+      const bx = gx - 13;
+      const by = gy - 21;
+      const bw = 26;
+      const bh = 25;
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(bx, by + 4); ctx.lineTo(bx, by); ctx.lineTo(bx + 4, by);
+      ctx.moveTo(bx + bw - 4, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + 4);
+      ctx.moveTo(bx, by + bh - 4); ctx.lineTo(bx, by + bh); ctx.lineTo(bx + 4, by + bh);
+      ctx.moveTo(bx + bw - 4, by + bh); ctx.lineTo(bx + bw, by + bh); ctx.lineTo(bx + bw, by + bh - 4);
+      ctx.stroke();
+    }
+  }
+
+  public renderMinimap(miniCanvas: HTMLCanvasElement, engine: EcosystemEngine): void {
+    const mctx = miniCanvas.getContext('2d');
+    if (!mctx) return;
+    const mw = miniCanvas.width;
+    const mh = miniCanvas.height;
+    const sx = mw / WORLD_WIDTH;
+    const sy = mh / WORLD_HEIGHT;
+
+    mctx.fillStyle = '#252e37';
+    mctx.fillRect(0, 0, mw, mh);
+
+    // Draw sanctuary terrain grid cleanly
+    const cols = engine.map.cols;
+    const rows = engine.map.rows;
+    const tw = mw / cols;
+    const th = mh / rows;
+    for (let ty = 0; ty < rows; ty++) {
+      for (let tx = 0; tx < cols; tx++) {
+        const k = engine.map.getTile(tx, ty);
+        if (k === 'canal_water' || k === 'basin_water' || k === 'sluice_open') {
+          mctx.fillStyle = '#2a6f8f';
+        } else if (k === 'moss') {
+          mctx.fillStyle = '#486a56';
+        } else if (k === 'plaza' || k === 'bridge_h' || k === 'bridge_v') {
+          mctx.fillStyle = '#53606d';
+        } else if (k === 'core') {
+          mctx.fillStyle = '#7be8ff';
+        } else if (k === 'dry_canal') {
+          mctx.fillStyle = '#333d47';
+        } else if (k === 'pillar' || k === 'sluice_closed') {
+          mctx.fillStyle = '#1b222a';
+        } else {
+          continue;
+        }
+        mctx.fillRect(Math.floor(tx * tw), Math.floor(ty * th), Math.ceil(tw), Math.ceil(th));
+      }
+    }
+
+    // Facilities (teal dots)
+    mctx.fillStyle = '#6fe2c4';
+    for (const fac of engine.facilities) {
+      mctx.fillRect(Math.round(fac.x * sx) - 1, Math.round(fac.y * sy) - 1, 3, 3);
+    }
+
+    // Mechanical Eggs (warm ivory-gold dots)
+    mctx.fillStyle = '#ffe58f';
+    for (const egg of engine.eggs) {
+      mctx.fillRect(Math.round(egg.x * sx) - 1, Math.round(egg.y * sy) - 1, 2, 2);
+    }
+
+    // Robots (predators hunting in coral, legendaries in bright gold, large in aqua, others soft white)
+    for (const bot of engine.robots) {
+      const sp = SPECIES_MAP.get(bot.speciesId);
+      if (sp?.tier === 'legendary') {
+        mctx.fillStyle = '#ffd166';
+        mctx.fillRect(Math.round(bot.x * sx) - 2, Math.round(bot.y * sy) - 2, 4, 4);
+      } else if (typeof bot.memory.huntTargetId === 'string') {
+        mctx.fillStyle = '#ff7b5c';
+        mctx.fillRect(Math.round(bot.x * sx) - 1, Math.round(bot.y * sy) - 1, 3, 3);
+      } else if (sp?.tier === 'large') {
+        mctx.fillStyle = '#a5e8ff';
+        mctx.fillRect(Math.round(bot.x * sx) - 1, Math.round(bot.y * sy) - 1, 2, 2);
+      } else {
+        mctx.fillStyle = 'rgba(235, 244, 250, 0.72)';
+        mctx.fillRect(Math.round(bot.x * sx), Math.round(bot.y * sy), 1, 1);
+      }
+    }
+
+    // Live camera viewport rectangle
+    const viewW = this.canvas.width / this.zoom;
+    const viewH = this.canvas.height / this.zoom;
+    const vx = Math.max(0, (this.camX - viewW / 2) * sx);
+    const vy = Math.max(0, (this.camY - viewH / 2) * sy);
+    const vw = Math.min(mw - vx, viewW * sx);
+    const vh = Math.min(mh - vy, viewH * sy);
+    mctx.strokeStyle = 'rgba(255, 224, 130, 0.92)';
+    mctx.lineWidth = 1.2;
+    mctx.strokeRect(vx + 0.5, vy + 0.5, Math.max(6, vw - 1), Math.max(6, vh - 1));
   }
 }

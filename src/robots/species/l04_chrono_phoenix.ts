@@ -1,5 +1,6 @@
 import { moveToward, stepAnim } from '../helpers';
 import type { SpeciesDefinition } from '../../types/simulation';
+import { CORE_X, CORE_Y } from '../../world/sanctuaryMap';
 
 export const l04ChronoPhoenix: SpeciesDefinition = {
   id: 'l04_chrono_phoenix',
@@ -34,8 +35,8 @@ export const l04ChronoPhoenix: SpeciesDefinition = {
     // Sweeping majestic phoenix circuit soaring high above the entire sanctuary
     const angle = (typeof bot.memory.soarAngle === 'number' ? bot.memory.soarAngle : ctx.rng() * Math.PI * 2) + ctx.dt * 0.36;
     bot.memory.soarAngle = angle;
-    const tx = 480 + Math.cos(angle) * 235 + Math.sin(angle * 2) * 35;
-    const ty = 304 + Math.sin(angle) * 140;
+    const tx = CORE_X + Math.cos(angle) * 360 + Math.sin(angle * 2) * 55;
+    const ty = CORE_Y + Math.sin(angle) * 230;
     moveToward(bot, tx, ty, this.baseSpeed * 1.35, 'hover', ctx, 10);
 
     bot.actionTimer -= ctx.dt;
@@ -53,7 +54,7 @@ export const l04ChronoPhoenix: SpeciesDefinition = {
       });
       // Rejuvenate age wear and restore full energy to nearby bots!
       for (const other of ctx.robots) {
-        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 175) {
+        if (other.id !== bot.id && Math.hypot(other.x - bot.x, other.y - bot.y) < 195) {
           other.energy = 100;
           other.ageDays = Math.max(0, other.ageDays - 6);
           other.emote = 'heart';
@@ -68,9 +69,9 @@ export const l04ChronoPhoenix: SpeciesDefinition = {
   },
   onDepart(bot, ctx) {
     const landSpot =
-      ctx.findNearestTile(bot.x, bot.y, (t) => t === 'plaza' || t === 'stone' || t === 'moss', 12) ?? {
-        x: 480,
-        y: 280,
+      ctx.findNearestTile(bot.x, bot.y, (t) => t === 'plaza' || t === 'stone' || t === 'moss', 14) ?? {
+        x: CORE_X,
+        y: CORE_Y - 24,
       };
     ctx.spawnObject({
       kind: 'relic_phoenix',

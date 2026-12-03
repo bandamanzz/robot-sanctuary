@@ -9,6 +9,7 @@ Also validates that every generated robot species has a unique silhouette mask.
 
 from pathlib import Path
 from PIL import Image
+from draw_eggs import generate_eggs
 from draw_facilities import generate_facilities
 from draw_terrain_objects import generate_objects, generate_tileset
 from sprites_phase1 import generate_phase1_robots
@@ -39,8 +40,9 @@ def main() -> None:
 
     generate_tileset(assets_dir / "terrain" / "tileset.png")
     generate_objects(assets_dir / "objects" / "objects.png")
+    generate_eggs(assets_dir / "objects" / "eggs.png")
     generate_facilities(assets_dir / "facilities" / "facilities.png")
-    print("[OK] Generated terrain/tileset.png, objects/objects.png, and facilities/facilities.png")
+    print("[OK] Generated terrain/tileset.png, objects/objects.png, objects/eggs.png, and facilities/facilities.png")
 
     all_ids: list[str] = []
     all_ids.extend(generate_phase1_robots(robots_dir))

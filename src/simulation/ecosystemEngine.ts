@@ -8,6 +8,7 @@ import type {
   FacilityKind,
   FloatingEffect,
   HabitatType,
+  MechanicalEgg,
   PopulationSnapshot,
   RobotInstance,
   SavedSanctuaryState,
@@ -26,7 +27,7 @@ import {
   type CollectionPerks,
 } from '../world/collectionRewards';
 import { FACILITY_MAP } from '../world/facilities';
-import { SanctuaryMap, TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
+import { CORE_X, CORE_Y, SanctuaryMap, TILE_SIZE, WORLD_HEIGHT, WORLD_WIDTH } from '../world/sanctuaryMap';
 import {
   DAY_DURATION_SEC,
   getTimePhase,
@@ -35,8 +36,15 @@ import {
   WEATHER_LABELS,
 } from '../world/weatherAndTime';
 import { ObservationDiary } from './diary';
+import {
+  EGG_META,
+  getEggKindForSpecies,
+  pickNaturalOriginStory,
+  updateMechanicalEggs,
+} from './eggSystem';
 import { updateFacilities } from './facilitySystem';
 import { clearSanctuaryState, loadSanctuaryState, saveSanctuaryState } from './persistence';
+import { createPredationEffect, processPredationForRobot } from './predationSystem';
 
 export class EcosystemEngine {
   public readonly map = new SanctuaryMap();
@@ -52,10 +60,12 @@ export class EcosystemEngine {
   public speedMultiplier: 0 | 1 | 2 | 5 = 1;
   public trackedRobotId: string | null = null;
   public selectedFacilityId: string | null = null;
+  public selectedEggId: string | null = null;
 
   public robots: RobotInstance[] = [];
   public objects: WorldObject[] = [];
   public facilities: FacilityInstance[] = [];
+  public eggs: MechanicalEgg[] = [];
   public effects: FloatingEffect[] = [];
   public eventActors: EventVisualActor[] = [];
   public screenShake: ScreenShakeState | null = null;
@@ -65,11 +75,14 @@ export class EcosystemEngine {
   public collectedRelics: Record<string, boolean> = {};
   public history: PopulationSnapshot[] = [];
   public inviteCooldown = 0;
+  public predationCount = 0;
+  public hatchedCount = 0;
 
   private uidCounters: Record<string, number> = {};
   private objSeq = 1;
   private botSeq = 1;
   private facSeq = 1;
+  private eggSeq = 1;
   private eventActorSeq = 1;
   private eventBannerSeq = 1;
   private eventBeatTimer = 0;
@@ -120,6 +133,7 @@ export class EcosystemEngine {
     this.robots = [];
     this.objects = [];
     this.facilities = [];
+    this.eggs = [];
     this.effects = [];
     this.eventActors = [];
     this.screenShake = null;
@@ -131,6 +145,9 @@ export class EcosystemEngine {
     this.uidCounters = {};
     this.trackedRobotId = null;
     this.selectedFacilityId = null;
+    this.selectedEggId = null;
+    this.predationCount = 0;
+    this.hatchedCount = 0;
 
     // Reset map sluice gates (North & West open, East closed so player can experiment)
     this.map.sluiceGates[0].isOpen = true;
@@ -139,13 +156,17 @@ export class EcosystemEngine {
     this.map.setHighWaterOverride(false);
     this.map.recomputeMetrics();
 
-    // Seed natural crystals & ancient parts
+    // Seed natural crystals & ancient parts across the expanded 1536x1024 sanctuary
     const crystalSpots: Array<[number, number]> = [
-      [390, 240],
-      [570, 355],
-      [280, 120],
-      [680, 130],
-      [250, 480],
+      [CORE_X - 90, CORE_Y - 64],
+      [CORE_X + 90, CORE_Y + 52],
+      [288, 368], // NW Garden Isle
+      [288, 632], // SW Observatory Isle
+      [1232, 480], // East Star-Altar Island
+      [480, 144],
+      [1056, 144],
+      [420, 896],
+      [1110, 896],
     ];
     for (const [cx, cy] of crystalSpots) {
       this.spawnObjectInternal({
@@ -159,14 +180,15 @@ export class EcosystemEngine {
     }
 
     const partSpots: Array<[number, number, 'ancient_part_gear' | 'ancient_part_stone']> = [
-      [430, 350, 'ancient_part_stone'],
-      [535, 250, 'ancient_part_gear'],
-      [345, 295, 'ancient_part_stone'],
+      [CORE_X - 50, CORE_Y + 46, 'ancient_part_stone'],
+      [CORE_X + 55, CORE_Y - 54, 'ancient_part_gear'],
+      [CORE_X - 135, CORE_Y - 10, 'ancient_part_stone'],
+      [304, 384, 'ancient_part_gear'],
+      [1216, 512, 'ancient_part_stone'],
     ];
     for (const [px, py, kind] of partSpots) {
       this.spawnObjectInternal({
-        kind:
-          kind,
+        kind,
         x: px,
         y: py,
         energy: 30,
@@ -176,60 +198,62 @@ export class EcosystemEngine {
     }
 
     // Seed 2 starter ancient facilities nestled beside the central courtyard
-    this.facilities.push(
-      {
-        id: `fac_init_${this.facSeq++}`,
-        kind: 'solar_pylon',
-        x: 424,
-        y: 248,
-        activeTimer: 1.5,
-        pulseTimer: 4,
-        charge: 65,
-        interactions: 0,
-        lastSynergyLabel: '集光待機中',
-        builtDay: 1,
-      },
-      {
-        id: `fac_init_${this.facSeq++}`,
-        kind: 'tinker_workshop',
-        x: 536,
-        y: 358,
-        activeTimer: 1.2,
-        pulseTimer: 12,
-        charge: 40,
-        interactions: 0,
-        lastSynergyLabel: '整備待機中',
-        builtDay: 1,
-      }
-    );
+    this.seedStarterFacilities();
 
-    // Seed vibrant balanced initial population from currently registered foundational species
+    // Seed vibrant balanced initial population for the expanded sanctuary
     const tinySpecies = SPECIES_LIST.filter((s) => s.tier === 'tiny');
     const mediumSpecies = SPECIES_LIST.filter((s) => s.tier === 'medium');
     const largeSpecies = SPECIES_LIST.filter((s) => s.tier === 'large');
 
-    // ~16 tiny bots across registered tiny species
-    for (let i = 0; i < 16; i++) {
+    // ~24 tiny bots across registered tiny species
+    for (let i = 0; i < 24; i++) {
       const sp = tinySpecies[i % tinySpecies.length];
       if (sp) this.spawnRobotNearHabitat(sp);
     }
 
-    // ~10 medium bots across registered medium species
-    for (let i = 0; i < 10; i++) {
+    // ~15 medium bots across registered medium species
+    for (let i = 0; i < 15; i++) {
       const sp = mediumSpecies[i % mediumSpecies.length];
       if (sp) this.spawnRobotNearHabitat(sp);
     }
 
-    // 1 initial flagship large bot so scale contrast (tiny vs medium vs large) is immediately visible!
+    // 2 initial flagship large bots so scale contrast & food chain are immediately visible!
     if (largeSpecies.length > 0) {
-      this.spawnRobotAt(largeSpecies[0].id, 480, 232);
+      this.spawnRobotAt(largeSpecies[0].id, CORE_X, CORE_Y - 72);
     }
+    const forgeSp = SPECIES_MAP.get('g06_forge_foundry');
+    if (forgeSp) {
+      this.spawnRobotAt(forgeSp.id, CORE_X + 185, CORE_Y - 88);
+    }
+
+    // Seed 3 starter Mechanical Eggs near the courtyard & canal so players witness incubation & hatching right away
+    this.spawnEgg(
+      't03_lumen_firefly',
+      CORE_X - 38,
+      CORE_Y + 46,
+      '石畳の隙間に落ちた星屑の欠片が、古代コアの鼓動を受けて小さな種繭を結んだ。',
+      0.52
+    );
+    this.spawnEgg(
+      'm05_mend_wrench',
+      CORE_X + 68,
+      CORE_Y - 40,
+      '工房のそばに集まった古代歯車どうしが共鳴し、真鍮の歯車繭の中で新たな命を紡いでいる。',
+      0.34
+    );
+    this.spawnEgg(
+      't09_dew_tadpole',
+      CORE_X + 48,
+      344, // North ring canal water (tx 51, ty 21)
+      '澄んだ水路の底で揺らめく泡が真珠の殻に包まれ、水面へふわりと浮かび上がった。',
+      0.58
+    );
 
     this.diary.entries = [];
     this.diary.record(
       1,
       this.timePhase,
-      '遺跡の中庭で観察記録を開始した。集光充電塔と古い工房のそばを、色鮮やかな自律機たちが思い思いに歩き回っている。'
+      '広大な遺跡の中庭で観察記録を開始した。集光充電塔と工房の傍らでは機械生命の繭が脈打ち、水路や島々を自律機たちが巡っている。'
     );
     this.recordPopulationSnapshot();
     this.isSeedingInitial = false;
@@ -240,8 +264,8 @@ export class EcosystemEngine {
       {
         id: `fac_init_${this.facSeq++}`,
         kind: 'solar_pylon',
-        x: 424,
-        y: 248,
+        x: CORE_X - 56,
+        y: CORE_Y - 56,
         activeTimer: 1.5,
         pulseTimer: 4,
         charge: 65,
@@ -252,8 +276,8 @@ export class EcosystemEngine {
       {
         id: `fac_init_${this.facSeq++}`,
         kind: 'tinker_workshop',
-        x: 536,
-        y: 358,
+        x: CORE_X + 56,
+        y: CORE_Y + 54,
         activeTimer: 1.2,
         pulseTimer: 12,
         charge: 40,
@@ -277,22 +301,46 @@ export class EcosystemEngine {
 
   private restoreFromSave(saved: SavedSanctuaryState): void {
     this.isSeedingInitial = true;
+    const isLegacyV1 = (saved.version ?? 1) < 2;
+    const dx = isLegacyV1 ? CORE_X - 480 : 0; // +288px (+18 tiles)
+    const dy = isLegacyV1 ? CORE_Y - 304 : 0; // +208px (+13 tiles)
+    const dtx = Math.round(dx / TILE_SIZE);
+    const dty = Math.round(dy / TILE_SIZE);
+
     this.day = saved.day || 1;
     this.dayProgress = saved.dayProgress ?? 0.22;
     this.timePhase = getTimePhase(this.dayProgress);
     this.weather = saved.weather || 'clear';
     this.weatherTimer = saved.weatherTimer || 25;
-    this.map.restoreState(saved.sluiceStates || {}, saved.mossCoords || []);
+
+    let restoredMoss = (saved.mossCoords || []).map(([tx, ty]) => [tx + dtx, ty + dty] as [number, number]);
+    if (isLegacyV1) {
+      // Blend fresh outer-terrace moss from the expanded 96x64 map with migrated inner moss
+      const freshOuter = new SanctuaryMap().serializeMoss();
+      restoredMoss = [...restoredMoss, ...freshOuter];
+    }
+    this.map.restoreState(saved.sluiceStates || {}, restoredMoss);
     this.map.setHighWaterOverride(this.weather === 'high_water');
 
-    this.robots = (saved.robots || []).filter((r) => SPECIES_MAP.has(r.speciesId));
-    this.objects = saved.objects || [];
+    this.robots = (saved.robots || [])
+      .filter((r) => SPECIES_MAP.has(r.speciesId))
+      .map((r) => (isLegacyV1 ? { ...r, x: r.x + dx, y: r.y + dy } : r));
+    this.objects = (saved.objects || []).map((o) => (isLegacyV1 ? { ...o, x: o.x + dx, y: o.y + dy } : o));
     if (Array.isArray(saved.facilities)) {
-      this.facilities = saved.facilities.filter((f) => FACILITY_MAP.has(f.kind));
+      this.facilities = saved.facilities
+        .filter((f) => FACILITY_MAP.has(f.kind))
+        .map((f) => (isLegacyV1 ? { ...f, x: f.x + dx, y: f.y + dy } : f));
     } else {
       this.facilities = [];
       this.seedStarterFacilities();
     }
+    this.eggs = Array.isArray(saved.eggs)
+      ? saved.eggs
+          .filter((e) => SPECIES_MAP.has(e.speciesId))
+          .map((e) => (isLegacyV1 ? { ...e, x: e.x + dx, y: e.y + dy } : e))
+      : [];
+    this.predationCount = saved.predationCount ?? 0;
+    this.hatchedCount = saved.hatchedCount ?? 0;
     this.discovered = saved.discovered || {};
     this.collectedRelics = { ...(saved.collectedRelics || {}) };
     for (const o of this.objects) {
@@ -304,8 +352,24 @@ export class EcosystemEngine {
     this.history = saved.history || [];
     this.snapshotLastDay = this.day;
 
-    if (this.robots.length < 12) {
+    if (this.robots.length < 16) {
       this.replenishFoundationalPopulation();
+    }
+    if (this.eggs.length === 0) {
+      this.spawnEgg(
+        't03_lumen_firefly',
+        CORE_X - 38,
+        CORE_Y + 46,
+        '石畳の隙間に落ちた星屑の欠片が、古代コアの鼓動を受けて小さな種繭を結んだ。',
+        0.45
+      );
+      this.spawnEgg(
+        'm05_mend_wrench',
+        CORE_X + 68,
+        CORE_Y - 40,
+        '工房のそばに集まった古代歯車どうしが共鳴し、真鍮の歯車繭の中で新たな命を紡いでいる。',
+        0.25
+      );
     }
     this.isSeedingInitial = false;
   }
@@ -316,7 +380,7 @@ export class EcosystemEngine {
       sluiceStates[g.id] = g.isOpen;
     }
     const payload: SavedSanctuaryState = {
-      version: 1,
+      version: 2,
       day: this.day,
       dayProgress: this.dayProgress,
       weather: this.weather,
@@ -326,6 +390,9 @@ export class EcosystemEngine {
       robots: this.robots,
       objects: this.objects,
       facilities: this.facilities,
+      eggs: this.eggs,
+      predationCount: this.predationCount,
+      hatchedCount: this.hatchedCount,
       collectedRelics: this.collectedRelics,
       discovered: this.discovered,
       diary: this.diary.entries,
@@ -407,12 +474,173 @@ export class EcosystemEngine {
       }
     }
     // Fallback to eternal spring for water or central plaza for land
-    return habitat === 'water' ? { x: 480, y: 72 } : { x: 480, y: 304 };
+    return habitat === 'water' ? { x: CORE_X, y: 96 } : { x: CORE_X, y: CORE_Y };
   }
 
   public spawnRobotNearHabitat(sp: SpeciesDefinition): RobotInstance | null {
     const pt = this.findSpawnPointForHabitat(sp.habitat);
     return this.spawnRobotAt(sp.id, pt.x, pt.y);
+  }
+
+  public spawnEgg(
+    speciesId: string,
+    x: number,
+    y: number,
+    originText?: string,
+    initialProgress = 0
+  ): MechanicalEgg | null {
+    const sp = SPECIES_MAP.get(speciesId);
+    if (!sp || sp.tier === 'legendary' || sp.tier === 'phenomenon') return null;
+    if (this.eggs.length >= 12) return null;
+
+    const kind = getEggKindForSpecies(speciesId);
+    const meta = EGG_META[kind];
+    let ex = Math.max(32, Math.min(WORLD_WIDTH - 32, x));
+    let ey = Math.max(32, Math.min(WORLD_HEIGHT - 32, y));
+
+    // Snap egg onto an appropriate tile (water for egg_water, dry walkable tile for land/hover eggs)
+    if (kind === 'egg_water') {
+      if (!this.map.isWalkableFor(ex, ey, 'water')) {
+        const nearW = this.map.findNearestTile(ex, ey, (k) => this.map.isWaterKind(k), 10);
+        if (nearW) {
+          ex = nearW.x;
+          ey = nearW.y;
+        } else {
+          const fallback = this.findSpawnPointForHabitat('water');
+          ex = fallback.x;
+          ey = fallback.y;
+        }
+      }
+    } else if (!this.map.isWalkableFor(ex, ey, 'land') || Math.hypot(ex - CORE_X, ey - CORE_Y) < 28) {
+      const nearL = this.map.findNearestTile(
+        ex,
+        ey,
+        (k) => k === 'stone' || k === 'plaza' || k === 'moss',
+        8
+      );
+      if (nearL) {
+        ex = nearL.x;
+        ey = nearL.y;
+      } else {
+        const fallback = this.pickVisibleCourtyardLandPoint();
+        ex = fallback.x;
+        ey = fallback.y;
+      }
+    }
+
+    const egg: MechanicalEgg = {
+      id: `egg_${Date.now()}_${this.eggSeq++}`,
+      kind,
+      speciesId,
+      x: ex,
+      y: ey,
+      progress: Math.max(0, Math.min(0.95, initialProgress)),
+      incubationSec: meta.baseSec * (0.88 + this.rng() * 0.24),
+      nurturedCount: 0,
+      originText: originText ?? pickNaturalOriginStory(kind, this.rng),
+      wobblePhase: this.rng() * Math.PI * 2,
+      createdDay: this.day,
+    };
+    this.eggs.push(egg);
+    if (!this.isSeedingInitial) {
+      this.effects.push({
+        x: ex,
+        y: ey - 4,
+        kind: kind === 'egg_water' ? 'pulse_cyan' : 'pulse_gold',
+        age: 0,
+        maxAge: 0.9,
+        radius: 22,
+        color: meta.glowColor,
+      });
+    }
+    return egg;
+  }
+
+  public findEggAtPixel(worldX: number, worldY: number, hitRadius = 20): MechanicalEgg | null {
+    let best: MechanicalEgg | null = null;
+    let bestD = Math.max(20, hitRadius);
+    for (const egg of this.eggs) {
+      const d = Math.hypot(egg.x - worldX, egg.y - 6 - worldY);
+      if (d <= bestD) {
+        best = egg;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  public playerWarmEgg(eggId: string): { ok: boolean; hatched?: boolean; message?: string } {
+    const egg = this.eggs.find((e) => e.id === eggId);
+    if (!egg) return { ok: false, message: 'すでに孵化したか、見つかりませんでした' };
+    const meta = EGG_META[egg.kind];
+    egg.nurturedCount += 1;
+    egg.progress = Math.min(1.0, egg.progress + 0.26);
+    egg.playerWarmedAt = Date.now();
+    this.effects.push({
+      x: egg.x,
+      y: egg.y - 5,
+      kind: egg.kind === 'egg_water' ? 'pulse_cyan' : 'pulse_gold',
+      age: 0,
+      maxAge: 0.9,
+      radius: 28,
+      color: meta.hatchColor,
+    });
+    this.audio.playInterventionTone('crystal');
+    if (egg.progress >= 1.0) {
+      const idx = this.eggs.findIndex((e) => e.id === egg.id);
+      if (idx >= 0) this.eggs.splice(idx, 1);
+      this.hatchMechanicalEgg(egg);
+      return { ok: true, hatched: true, message: `${meta.name}が温められて殻を破った！` };
+    }
+    return { ok: true, hatched: false, message: `${meta.name}をそっと温めた（孵化進行度 ${Math.round(egg.progress * 100)}%）` };
+  }
+
+  private hatchMechanicalEgg(egg: MechanicalEgg): void {
+    const sp = SPECIES_MAP.get(egg.speciesId);
+    if (!sp) return;
+    const meta = EGG_META[egg.kind];
+    const bot = this.spawnRobotAt(sp.id, egg.x, egg.y);
+    if (!bot) return;
+
+    this.hatchedCount += 1;
+    bot.hopZ = 9;
+    bot.emote = 'heart';
+    bot.emoteTimer = 1.8;
+    bot.statusText = '殻を破って目を覚ましたばかり';
+
+    if (this.selectedEggId === egg.id) {
+      this.selectedEggId = null;
+      this.trackedRobotId = bot.id;
+    }
+
+    this.effects.push(
+      {
+        x: egg.x,
+        y: egg.y - 4,
+        kind: 'egg_hatch',
+        age: 0,
+        maxAge: 1.15,
+        radius: egg.kind === 'egg_large' ? 46 : 30,
+        color: meta.hatchColor,
+      },
+      {
+        x: egg.x,
+        y: egg.y,
+        kind: 'star_ring',
+        age: 0,
+        maxAge: 1.0,
+        radius: egg.kind === 'egg_large' ? 54 : 32,
+        color: meta.glowColor,
+      }
+    );
+    if (egg.kind === 'egg_large') {
+      this.triggerScreenShake(2.2, 0.32);
+    }
+    this.audio.playHatchChime(egg.kind === 'egg_large');
+    this.logDiaryInternal(
+      `${meta.name}の殻が光とともに弾け、生まれたての『${sp.name}（${bot.uid}）』が箱庭へ最初の一歩を踏み出した！`,
+      { speciesId: sp.id, dedupeKey: `hatch_${sp.id}`, cooldownSec: 8 }
+    );
   }
 
   public spawnRobotAt(speciesId: string, x: number, y: number): RobotInstance | null {
@@ -477,7 +705,7 @@ export class EcosystemEngine {
         return existingRelic;
       }
     }
-    if (this.objects.length >= 65) {
+    if (this.objects.length >= 88) {
       if (!isRelic) return null;
       const evictIdx = this.objects.findIndex((o) => !o.kind.startsWith('relic_'));
       if (evictIdx >= 0) this.objects.splice(evictIdx, 1);
@@ -494,7 +722,7 @@ export class EcosystemEngine {
 
   // Player Interventions
   public playerInvokeAncientCoreAt(worldX: number, worldY: number, hitRadius = 26): boolean {
-    if (Math.hypot(worldX - 480, worldY - 304) > Math.max(26, hitRadius)) {
+    if (Math.hypot(worldX - CORE_X, worldY - CORE_Y) > Math.max(26, hitRadius)) {
       return false;
     }
     if (this.coreInvokeCooldown > 0) {
@@ -511,8 +739,8 @@ export class EcosystemEngine {
     this.eventActors.push({
       id: `eva_${this.eventActorSeq++}`,
       kind: 'core_beam',
-      x: 480,
-      y: 304,
+      x: CORE_X,
+      y: CORE_Y,
       age: 0,
       maxAge: 1.5,
       seed: this.rng() * 100,
@@ -520,8 +748,8 @@ export class EcosystemEngine {
       scale: 0.9,
     });
     this.effects.push({
-      x: 480,
-      y: 304,
+      x: CORE_X,
+      y: CORE_Y,
       kind: 'star_ring',
       age: 0,
       maxAge: 1.3,
@@ -555,7 +783,7 @@ export class EcosystemEngine {
       sp.habitat === 'water'
         ? this.findSpawnPointForHabitat('water')
         : sp.tier === 'legendary'
-          ? { x: 480, y: 278 }
+          ? { x: CORE_X, y: CORE_Y - 26 }
           : this.pickVisibleCourtyardLandPoint();
 
     const bot = this.spawnRobotAt(sp.id, pt.x, pt.y);
@@ -564,6 +792,7 @@ export class EcosystemEngine {
     this.inviteCooldown = 12;
     this.trackedRobotId = bot.id;
     this.selectedFacilityId = null;
+    this.selectedEggId = null;
 
     if (sp.tier === 'legendary') {
       this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
@@ -762,7 +991,7 @@ export class EcosystemEngine {
     }
 
     // Prevent placing right on top of the Central Ancient Core or overlapping another facility
-    if (Math.hypot(px - 480, py - 304) < 34) {
+    if (Math.hypot(px - CORE_X, py - CORE_Y) < 34) {
       return { ok: false, reason: '中央の古代コアの真上には設置できません' };
     }
     if (this.facilities.some((f) => Math.hypot(f.x - px, f.y - py) < 34)) {
@@ -871,12 +1100,12 @@ export class EcosystemEngine {
   }
 
   private pickVisibleCourtyardLandPoint(): { x: number; y: number } {
-    for (let i = 0; i < 18; i++) {
-      const rx = 355 + this.rng() * 250;
-      const ry = 195 + this.rng() * 220;
+    for (let i = 0; i < 20; i++) {
+      const rx = CORE_X - 165 + this.rng() * 330;
+      const ry = CORE_Y - 135 + this.rng() * 270;
       const k = this.map.getTileAtPixel(rx, ry);
       if (k === 'stone' || k === 'plaza' || k === 'moss') {
-        if (Math.hypot(rx - 480, ry - 304) > 36) {
+        if (Math.hypot(rx - CORE_X, ry - CORE_Y) > 36) {
           return { x: rx, y: ry };
         }
       }
@@ -939,8 +1168,8 @@ export class EcosystemEngine {
     this.eventActors.push({
       id: `eva_${this.eventActorSeq++}`,
       kind: 'core_beam',
-      x: 480,
-      y: 304,
+      x: CORE_X,
+      y: CORE_Y,
       age: 0,
       maxAge: isOnset ? 2.2 : 1.45,
       seed: this.rng() * 1000,
@@ -951,8 +1180,8 @@ export class EcosystemEngine {
     this.triggerScreenFlash('rgba(140, 236, 255, 1)', isOnset ? 0.24 : 0.11, 0.45);
     this.effects.push(
       {
-        x: 480,
-        y: 304,
+        x: CORE_X,
+        y: CORE_Y,
         kind: 'pulse_cyan',
         age: 0,
         maxAge: 1.5,
@@ -960,8 +1189,8 @@ export class EcosystemEngine {
         color: 'rgba(140, 236, 255, 0.85)',
       },
       {
-        x: 480,
-        y: 304,
+        x: CORE_X,
+        y: CORE_Y,
         kind: 'star_ring',
         age: 0,
         maxAge: 2.1,
@@ -1033,8 +1262,8 @@ export class EcosystemEngine {
   }
 
   private spawnSolarFlare(): void {
-    const px = 480 + (this.rng() - 0.5) * 110;
-    const py = 304 + (this.rng() - 0.5) * 84;
+    const px = CORE_X + (this.rng() - 0.5) * 140;
+    const py = CORE_Y + (this.rng() - 0.5) * 110;
     const tile = this.map.getTileAtPixel(px, py);
     const pt =
       tile === 'stone' || tile === 'plaza' || tile === 'moss'
@@ -1340,8 +1569,8 @@ export class EcosystemEngine {
     } else if (this.weather === 'aurora_night') {
       this.triggerScreenFlash('rgba(120, 238, 205, 1)', 0.2, 0.7);
       this.effects.push({
-        x: 480,
-        y: 260,
+        x: CORE_X,
+        y: CORE_Y - 44,
         kind: 'star_ring',
         age: 0,
         maxAge: 1.8,
@@ -1429,13 +1658,14 @@ export class EcosystemEngine {
       robots: this.robots,
       objects: this.objects,
       facilities: this.facilities,
+      eggs: this.eggs,
       isWalkableFor: (x, y, hab) => this.map.isWalkableFor(x, y, hab),
       findPathStep: (fx, fy, tx, ty, hab) => this.map.findPathStep(fx, fy, tx, ty, hab, activePontoons),
       getTileAtPixel: (x, y) => this.map.getTileAtPixel(x, y),
       setMossAtPixel: (x, y) => this.map.setMossAtPixel(x, y),
       trimMossAtPixel: (x, y) => this.map.trimMossAtPixel(x, y),
       findNearestTile: (x, y, pred, maxR) => this.map.findNearestTile(x, y, pred, maxR),
-      findNearestObject: (x, y, pred, maxDist = 240) => {
+      findNearestObject: (x, y, pred, maxDist = 280) => {
         let best: WorldObject | null = null;
         let bestD = maxDist;
         for (const o of this.objects) {
@@ -1448,7 +1678,7 @@ export class EcosystemEngine {
         }
         return best;
       },
-      findNearestFacility: (x, y, pred, maxDist = 260) => {
+      findNearestFacility: (x, y, pred, maxDist = 300) => {
         let best: FacilityInstance | null = null;
         let bestD = maxDist;
         for (const f of this.facilities) {
@@ -1461,7 +1691,7 @@ export class EcosystemEngine {
         }
         return best;
       },
-      findNearestRobot: (selfId, x, y, pred, maxDist = 200) => {
+      findNearestRobot: (selfId, x, y, pred, maxDist = 230) => {
         let best: RobotInstance | null = null;
         let bestD = maxDist;
         for (const r of this.robots) {
@@ -1480,8 +1710,9 @@ export class EcosystemEngine {
         if (idx >= 0) this.objects.splice(idx, 1);
       },
       spawnRobot: (speciesId, x, y) => this.spawnRobotAt(speciesId, x, y),
+      spawnEgg: (speciesId, x, y, originText) => this.spawnEgg(speciesId, x, y, originText),
       emitEffect: (fx) => {
-        if (this.effects.length < 95) {
+        if (this.effects.length < 110) {
           this.effects.push({ ...fx, age: 0 });
         }
       },
@@ -1490,10 +1721,15 @@ export class EcosystemEngine {
       rng: this.rng,
     };
 
-    // 4. Update all robots
+    // 4. Update all robots (including mechanical predation food chain)
     const toRemoveIds = new Set<string>();
+    const speciesCounts = new Map<string, number>();
+    for (const r of this.robots) {
+      speciesCounts.set(r.speciesId, (speciesCounts.get(r.speciesId) ?? 0) + 1);
+    }
 
     for (const bot of this.robots) {
+      if (toRemoveIds.has(bot.id)) continue;
       const sp = SPECIES_MAP.get(bot.speciesId);
       if (!sp) {
         toRemoveIds.add(bot.id);
@@ -1559,7 +1795,14 @@ export class EcosystemEngine {
       }
 
       // Cute passing antenna greeting between two calm robots
-      if (bot.greetCooldown <= 0 && bot.sleepTimer <= 0 && bot.carrierId === null && this.rng() < dt * 0.45) {
+      if (
+        bot.greetCooldown <= 0 &&
+        bot.sleepTimer <= 0 &&
+        bot.carrierId === null &&
+        typeof bot.memory.huntTargetId !== 'string' &&
+        typeof bot.memory.fleeFromId !== 'string' &&
+        this.rng() < dt * 0.45
+      ) {
         const neighbor = ctx.findNearestRobot(
           bot.id,
           bot.x,
@@ -1578,8 +1821,42 @@ export class EcosystemEngine {
         }
       }
 
-      // Execute species-specific AI behavior
-      sp.updateBehavior(bot, ctx);
+      // Mechanical Predation / Escape check before regular behavior
+      const handledByPredation = processPredationForRobot(bot, {
+        ctx,
+        robots: this.robots,
+        facilities: this.facilities,
+        trackedRobotId: this.trackedRobotId,
+        speciesCounts,
+        onCapture: (predator, prey, profile) => {
+          if (toRemoveIds.has(prey.id)) return;
+          toRemoveIds.add(prey.id);
+          speciesCounts.set(prey.speciesId, Math.max(0, (speciesCounts.get(prey.speciesId) ?? 1) - 1));
+          this.predationCount += 1;
+          ctx.emitEffect(createPredationEffect(prey.x, prey.y - 4));
+          this.audio.playPredationCue();
+          this.spawnObjectInternal({
+            kind: profile.dropKind,
+            x: prey.x,
+            y: prey.y,
+            energy: profile.dropKind === 'energy_crystal' ? 85 : 35,
+            stage: profile.dropKind === 'energy_crystal' ? 2 : 1,
+            ttl: 180,
+          });
+          const predSp = SPECIES_MAP.get(predator.speciesId);
+          const preySp = SPECIES_MAP.get(prey.speciesId);
+          this.logDiaryInternal(
+            `【食物連鎖】${predSp?.name ?? predator.uid}（${predator.uid}）が${preySp?.name ?? prey.uid}を${profile.captureVerb}。`,
+            { speciesId: predator.speciesId, dedupeKey: `pred_${predator.speciesId}`, cooldownSec: 12 }
+          );
+        },
+        spawnEgg: (speciesId, x, y, originText) => this.spawnEgg(speciesId, x, y, originText),
+      });
+
+      // Execute species-specific AI behavior when not actively hunting/fleeing
+      if (!handledByPredation) {
+        sp.updateBehavior(bot, ctx);
+      }
 
       // Keep coordinates safely clamped within world bounds
       bot.x = Math.max(14, Math.min(WORLD_WIDTH - 14, bot.x));
@@ -1675,6 +1952,17 @@ export class EcosystemEngine {
 
     // 5b. Update Ancient Ruin Facilities & Creature Synergies
     updateFacilities(this.facilities, ctx, this.map.openGateCount);
+
+    // 5c. Update Mechanical Eggs (incubation, nurturing, cracking & hatching)
+    updateMechanicalEggs(this.eggs, {
+      dt,
+      day: this.day,
+      robots: this.robots,
+      facilities: this.facilities,
+      emitEffect: ctx.emitEffect,
+      onHatch: (egg) => this.hatchMechanicalEgg(egg),
+      rng: this.rng,
+    });
 
     // 6. Update Visual Effects
     for (let i = this.effects.length - 1; i >= 0; i--) {
@@ -1774,7 +2062,7 @@ export class EcosystemEngine {
     const crystalCount = this.objects.filter(
       (o) => o.kind === 'energy_crystal' || o.kind === 'player_crystal'
     ).length;
-    if (crystalCount < 4) {
+    if (crystalCount < 6) {
       const pt = this.findSpawnPointForHabitat('land');
       this.spawnObjectInternal({
         kind: 'energy_crystal',
@@ -1786,12 +2074,12 @@ export class EcosystemEngine {
       });
     }
 
-    // Safety valve: Ancient Core emergency spore release if foundational bots dip too low (< 14)
-    if (tinyCount + mediumCount < 14) {
+    // Safety valve: Ancient Core emergency spore release if foundational bots dip too low (< 18)
+    if (tinyCount + mediumCount < 18) {
       this.replenishFoundationalPopulation();
       this.effects.push({
-        x: 480,
-        y: 304,
+        x: CORE_X,
+        y: CORE_Y,
         kind: 'pulse_cyan',
         age: 0,
         maxAge: 1.2,
@@ -1807,27 +2095,35 @@ export class EcosystemEngine {
 
     const playerBoost = this.objects.some((o) => o.kind === 'player_crystal') ? 1.8 : 1.0;
 
-    // Natural reproduction up to comfortable equilibrium (~26 tiny, ~17 medium, ~5 large)
-    if (tinyCount < 26 && this.rng() < 0.44 * playerBoost) {
+    // Natural reproduction via Mechanical Eggs up to expanded world equilibrium (~32 tiny, ~20 medium, ~6 large)
+    if (tinyCount + this.eggs.filter((e) => e.kind === 'egg_tiny' || e.kind === 'egg_water').length < 32 && this.rng() < 0.46 * playerBoost) {
       const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'tiny'));
-      if (sp) this.spawnRobotNearHabitat(sp);
+      if (sp) {
+        const pt = this.findSpawnPointForHabitat(sp.habitat);
+        this.spawnEgg(sp.id, pt.x, pt.y);
+      }
     }
 
-    if (mediumCount < 17 && this.rng() < 0.34 * playerBoost) {
+    if (mediumCount + this.eggs.filter((e) => e.kind === 'egg_medium').length < 20 && this.rng() < 0.36 * playerBoost) {
       const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'medium'));
-      if (sp) this.spawnRobotNearHabitat(sp);
+      if (sp) {
+        const pt = this.findSpawnPointForHabitat(sp.habitat);
+        this.spawnEgg(sp.id, pt.x, pt.y);
+      }
     }
 
-    // Large Sovereigns emerge naturally when foundational ecosystem is healthy
-    const targetLargeMax = crystalCount >= 5 && tinyCount + mediumCount >= 26 ? 5 : 4;
-    if (largeCount < targetLargeMax && tinyCount + mediumCount >= 18 && this.rng() < 0.24 * playerBoost) {
+    // Large Sovereigns emerge via Ancient Monolith Eggs (古代の巨核) when ecosystem thrives!
+    const targetLargeMax = crystalCount >= 6 && tinyCount + mediumCount >= 32 ? 6 : 5;
+    const largeEggs = this.eggs.filter((e) => e.kind === 'egg_large').length;
+    if (largeCount + largeEggs < targetLargeMax && tinyCount + mediumCount >= 22 && this.rng() < 0.25 * playerBoost) {
       const sp = this.pickWeightedSpecies(SPECIES_LIST.filter((s) => s.tier === 'large'));
       if (sp) {
-        const spawned = this.spawnRobotNearHabitat(sp);
-        if (spawned) {
+        const pt = this.findSpawnPointForHabitat(sp.habitat);
+        const egg = this.spawnEgg(sp.id, pt.x, pt.y);
+        if (egg) {
           this.logDiaryInternal(
-            `生態系が豊かに安定した気配に導かれ、大型の『${sp.name}』がゆったりと姿を現した。`,
-            { dedupeKey: `spawn_large_${sp.id}`, cooldownSec: 45 }
+            `生態系が豊かに安定した気配に応えて、遺跡の一角に巨大な『古代の巨核』が静かに姿を現した。`,
+            { dedupeKey: `spawn_large_egg_${sp.id}`, cooldownSec: 45 }
           );
         }
       }
@@ -1875,7 +2171,7 @@ export class EcosystemEngine {
       this.timePhase === 'night' &&
       this.rng() < Math.min(0.95, (hasObservatory ? 0.58 : 0.38) + perks.legendaryBonus)
     ) {
-      const bot = this.spawnRobotAt('l01_astral_observer', 495, 290);
+      const bot = this.spawnRobotAt('l01_astral_observer', CORE_X + 15, CORE_Y - 14);
       if (bot) {
         const sp = SPECIES_MAP.get('l01_astral_observer');
         if (sp) this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
@@ -1902,7 +2198,7 @@ export class EcosystemEngine {
         this.weather === 'magnetic_storm' &&
         this.rng() < Math.min(0.95, (hasBelfry ? 0.58 : 0.38) + perks.legendaryBonus)
       ) {
-        const bot = this.spawnRobotAt('l02_crystal_tuner', 480, 290);
+        const bot = this.spawnRobotAt('l02_crystal_tuner', CORE_X, CORE_Y - 14);
         if (bot) {
           const sp = SPECIES_MAP.get('l02_crystal_tuner');
           if (sp) this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
@@ -1926,7 +2222,7 @@ export class EcosystemEngine {
       this.weather === 'rain' &&
       this.rng() < Math.min(0.95, (hasNursery ? 0.56 : 0.36) + perks.legendaryBonus)
     ) {
-      const bot = this.spawnRobotAt('l03_primordial_warden', 480, 260);
+      const bot = this.spawnRobotAt('l03_primordial_warden', CORE_X, CORE_Y - 44);
       if (bot) {
         const sp = SPECIES_MAP.get('l03_primordial_warden');
         if (sp) this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);
@@ -1952,7 +2248,7 @@ export class EcosystemEngine {
         (towerCount >= 4 || relicCount >= 2) &&
         this.rng() < Math.min(0.95, (hasObservatory ? 0.58 : 0.38) + perks.legendaryBonus)
       ) {
-        const bot = this.spawnRobotAt('l04_chrono_phoenix', 480, 250);
+        const bot = this.spawnRobotAt('l04_chrono_phoenix', CORE_X, CORE_Y - 54);
         if (bot) {
           const sp = SPECIES_MAP.get('l04_chrono_phoenix');
           if (sp) this.spawnLegendaryArrivalChoreography(sp, bot.x, bot.y);

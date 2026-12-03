@@ -15,7 +15,7 @@ export function loadSanctuaryState(): SavedSanctuaryState | null {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedSanctuaryState;
-    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.robots)) {
+    if (!parsed || (parsed.version !== 1 && parsed.version !== 2) || !Array.isArray(parsed.robots)) {
       return null;
     }
     return parsed;

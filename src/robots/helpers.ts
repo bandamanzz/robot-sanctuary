@@ -1,4 +1,5 @@
 import type { FacilityKind, HabitatType, RobotInstance, SimulationContext, WorldObject } from '../types/simulation';
+import { CORE_X, CORE_Y } from '../world/sanctuaryMap';
 
 export function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(bx - ax, by - ay);
@@ -327,7 +328,7 @@ export function handleCommonNeeds(
         return true;
       }
     }
-    const nearCore = moveToward(bot, 480, 304, speed * 0.9, habitat, ctx, 32);
+    const nearCore = moveToward(bot, CORE_X, CORE_Y, speed * 0.9, habitat, ctx, 32);
     bot.statusText = '古代コアのそばで充電中';
     stepAnim(bot, ctx.dt, 4);
     if (nearCore) {
